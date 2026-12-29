@@ -1,11 +1,7 @@
 # -*- coding: utf-8 -*-
 
-# Temporary code to suppress pandas FutureWarning
 import warnings
-warnings.simplefilter(action='ignore', category=FutureWarning)
 
-import pandas
-pandas.options.mode.chained_assignment = None
 import pandas
 import numpy
 import scipy.linalg
@@ -371,12 +367,11 @@ def scdata(df,
     # Data preparation
 
     # Make the panel balanced
+    panel = data.unstack()
     try:
-        data_bal = deepcopy(data.unstack().stack(dropna=False))
-    except ValueError as err:
-        if "dropna must be unspecified" not in str(err):
-            raise
-        data_bal = deepcopy(data.unstack().stack())
+        data_bal = panel.stack(future_stack=True)
+    except TypeError:  # pandas before 2.1
+        data_bal = panel.stack(dropna=False)
     data_bal['__ID'] = data_bal.index.get_level_values('__ID')
     data_bal['__time'] = data_bal.index.get_level_values('__time')
 
@@ -645,20 +640,20 @@ def scdata(df,
         warnings.warn('Missing values detected in the pre-treatment period!')
 
         # Report missing values in A
-        A_missing = complete_cases(A) is False  # identify missing rows
+        A_missing = ~complete_cases(A)  # identify missing rows
         if numpy.sum(A_missing) > 0:
             A_rows = A.loc[A_missing, ].index.to_frame()
-            A_rows.columns = ['Feature', 'Time']
+            A_rows = A_rows.rename(columns={"feature": "Feature", "__time": "Time"})
             print('Missing values detected in the following feature(s) of the treated unit:')
             print(A_rows.to_string(index=False))
         else:
             print('The feature(s) of the treated unit do not contain missing values')
 
         # Report missing values in B
-        B_missing = complete_cases(B) is False  # identify missing rows
+        B_missing = ~complete_cases(B)  # identify missing rows
         if numpy.sum(B_missing) > 0:
             B_rows = B.loc[B_missing, ].index.to_frame()
-            B_rows.columns = ['Feature', 'Time']
+            B_rows = B_rows.rename(columns={"feature": "Feature", "__time": "Time"})
             print('Missing values detected in the following feature(s) of the donor pool:')
             print(B_rows.to_string(index=False))
         else:
@@ -666,10 +661,10 @@ def scdata(df,
 
         # Report missing values in C
         if C is not None:
-            C_missing = complete_cases(C) is False  # identify missing rows
+            C_missing = ~complete_cases(C)  # identify missing rows
             if numpy.sum(C_missing) > 0:
                 C_rows = C.loc[C_missing, ].index.to_frame()
-                C_rows.columns = ['Feature', 'Time']
+                C_rows = C_rows.rename(columns={"feature": "Feature", "__time": "Time"})
                 print('Missing values detected in the following feature(s) of the treated unit:')
                 print(C_rows.to_string(index=False))
             else:
@@ -682,14 +677,14 @@ def scdata(df,
     #     suggest = 0
 
     # Report missing values in post-treatment period
-    P_missing = complete_cases(P) is False
+    P_missing = ~complete_cases(P)
     if numpy.sum(P_missing) > 0:
-        warnings.warn('Missing values detected in the post-treatment period! Point estimate and prediction interval' +
+        warnings.warn('Missing values detected in the post-treatment period! Point estimate and prediction interval ' +
                       'will not be computed for some of the required periods!')
 
         if report_missing is True:
             P_rows = P.loc[P_missing, ].index.to_frame()
-            P_rows.columns = ['Feature', 'Time']
+            P_rows = P_rows.rename(columns={"treated_unit": "ID", "__time": "Time"})
             print('Missing values detected in the data for post-treatment prediction in the following periods:')
             print(P_rows.to_string(index=False))
         # elif suggest == 1:

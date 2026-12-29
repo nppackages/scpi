@@ -1,11 +1,5 @@
 # -*- coding: utf-8 -*-
 
-# Temporary code to suppress pandas FutureWarning
-import warnings
-warnings.simplefilter(action='ignore', category=FutureWarning)
-
-import pandas
-pandas.options.mode.chained_assignment = None
 import pandas
 import numpy
 from math import ceil
@@ -613,7 +607,7 @@ def scdataMulti(df,
                                               index=idx,
                                               columns=P_diff.columns)
 
-            aux = numpy.array([P_tr.mean(axis=0)])
+            aux = numpy.array([P_tr.mean(axis=0, skipna=False)])
             time = scdata_out.period_post[ceil(scdata_out.T1_outcome / 2) - 1]
             idx = pandas.MultiIndex.from_product([[treated_unit], [time]],
                                                  names=['ID', 'Time'])
@@ -651,7 +645,9 @@ def scdataMulti(df,
     if effect == "time":
         P_stacked = pandas.concat(P_blocks, axis=1, join='inner')  # stack horizontally
     else:
-        P_stacked = pandas.concat(P_blocks, axis=0)  # stack diagonally
+        # Fill only the structural zeros outside each unit's block.
+        p_columns = [col for block in P_blocks for col in block.columns]
+        P_stacked = pandas.concat([b.reindex(columns=p_columns, fill_value=0) for b in P_blocks])
     Pd_stacked = pandas.concat(Pd_blocks, axis=0) if len(Pd_blocks) > 0 else None
     Y_donors_stacked = pandas.concat(Y_donors_blocks, axis=0)
 
@@ -660,7 +656,6 @@ def scdataMulti(df,
 
     B_stacked.fillna(0, inplace=True)
     C_stacked.fillna(0, inplace=True)
-    P_stacked.fillna(0, inplace=True)
     if Pd_stacked is not None:
         Pd_stacked.fillna(0, inplace=True)
     Y_donors_stacked.fillna(0, inplace=True)
@@ -682,22 +677,9 @@ def scdataMulti(df,
     KMI = len(C_stacked.columns)
 
     # transform outcome dictionaries in dataframes
-    Y_pre_df = pandas.DataFrame(columns=['Actual'])
-    Y_post_df = pandas.DataFrame(columns=['Actual'])
-    ix_pre = []
-    ix_post = []
-    for tr in treated_units:
-        temp_df_pre = Y_pre_dict[tr]
-        temp_df_pre.rename(columns={tr: "Actual"}, inplace=True)
-        temp_df_post = Y_post_dict[tr]
-        temp_df_post.rename(columns={tr: "Actual"}, inplace=True)
-        ix_pre = temp_df_pre.index.union(ix_pre)
-        ix_post = temp_df_post.index.union(ix_post)
-        Y_pre_df = pandas.concat([Y_pre_df, temp_df_pre], axis='index')
-        Y_post_df = pandas.concat([Y_post_df, temp_df_post], axis='index')
-
-    Y_pre_df.set_index(ix_pre, inplace=True)
-    Y_post_df.set_index(ix_post, inplace=True)
+    # Keep each unit's outcomes paired with their own row labels.
+    Y_pre_df = pandas.concat([Y_pre_dict[tr].rename(columns={tr: "Actual"}) for tr in treated_units])
+    Y_post_df = pandas.concat([Y_post_dict[tr].rename(columns={tr: "Actual"}) for tr in treated_units])
 
     return scdata_multi_output(A=A_stacked, B=B_stacked, C=C_stacked, P=P_stacked, P_diff=Pd_stacked,
                                Y_df=Y_df, Y_donors=Y_donors_stacked, Y_pre=Y_pre_df, Y_post=Y_post_df,

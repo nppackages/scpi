@@ -1,5 +1,5 @@
-*! Date        : 1 Jun 2026
-*! Version     : 4.0.0
+*! Date        : 29 Dec 2026
+*! Version     : 4.1.0
 *! Authors     : Matias D. Cattaneo, Yingjie Feng, Filippo Palomba, Rocio Titiunik
 *! Email       : matias.d.cattaneo@gmail.com
 *! Description : Plot Synthetic Control
@@ -308,19 +308,19 @@ def scplot_loader(last_object):
 			sc_l_1 = result.CI_all_gaussian.iloc[:,[0]].to_numpy()
 			sc_r_1 = result.CI_all_gaussian.iloc[:,[1]].to_numpy()
 		else:
-			sc_l_1 = sc_r_1 = numpy.empty((len(period_post), 1))
+			sc_l_1 = sc_r_1 = numpy.full((len(period_post), 1), numpy.nan)
 
 		if e_method in ["all", "ls"]:
 			sc_l_2 = result.CI_all_ls.iloc[:,[0]].to_numpy()
 			sc_r_2 = result.CI_all_ls.iloc[:,[1]].to_numpy()
 		else:
-			sc_l_2 = sc_r_2 = numpy.empty((len(period_post), 1))
+			sc_l_2 = sc_r_2 = numpy.full((len(period_post), 1), numpy.nan)
 
 		if e_method in ["all", "qreg"]:
 			sc_l_3 = result.CI_all_qreg.iloc[:,[0]].to_numpy()
 			sc_r_3 = result.CI_all_qreg.iloc[:,[1]].to_numpy()
 		else:
-			sc_l_3 = sc_r_3 = numpy.empty((len(period_post), 1))
+			sc_l_3 = sc_r_3 = numpy.full((len(period_post), 1), numpy.nan)
 			
 			
 		sc_l_0_na = pandas.DataFrame(numpy.array([numpy.nan]*len(time)))
@@ -347,8 +347,10 @@ def scplot_loader(last_object):
 		sc_r_2_na.loc[not_miss_ci, ] = sc_r_2
 		sc_l_3_na.loc[not_miss_ci, ] = sc_l_3.astype(numpy.float64)
 		sc_r_3_na.loc[not_miss_ci, ] = sc_r_3.astype(numpy.float64)
-		sc_l_j_na.loc[not_miss_ci, ] = y_sc_na.loc[not_miss_ci, ].to_numpy() + result.bounds['joint'].iloc[:, [0]].to_numpy()
-		sc_r_j_na.loc[not_miss_ci, ] = y_sc_na.loc[not_miss_ci, ].to_numpy() + result.bounds['joint'].iloc[:, [1]].to_numpy()
+		center = y_sc_na.loc[not_miss_ci, ].to_numpy()
+		legacy = getattr(result, "joint_legacy", False)
+		sc_l_j_na.loc[not_miss_ci, ] = (sc_l_0 if legacy else center) + result.bounds['joint'].iloc[:, [0]].to_numpy()
+		sc_r_j_na.loc[not_miss_ci, ] = (sc_r_0 if legacy else center) + result.bounds['joint'].iloc[:, [1]].to_numpy()
 
 				
 		data_points_act = pandas.DataFrame({'time': time, 'y_act': y_act})		
@@ -367,7 +369,7 @@ def scplot_loader(last_object):
 
 def version_checker():
 	local_version = str(lver.__version__)
-	required_version = "4.0.0"
+	required_version = "4.1.0"
 	if local_version == required_version:
 		alert_version = "n"
 	else:

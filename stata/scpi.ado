@@ -1,5 +1,5 @@
-*! Date        : 1 Jun 2026
-*! Version     : 4.0.0
+*! Date        : 29 Dec 2026
+*! Version     : 4.1.0
 *! Authors     : Matias D. Cattaneo, Yingjie Feng, Filippo Palomba, Rocio Titiunik
 *! Email       : matias.d.cattaneo@gmail.com
 *! Description : Synthetic control inference
@@ -9,7 +9,7 @@ program define scpi, eclass
 version 16.0
 
 	syntax , dfname(string) [p(integer 1) direc(string) q(real -11.92) lb(string) V(string) name(string) u_missp u_sigma(string) u_order(integer 1) u_lags(integer 0) u_alpha(real 0.05) sims(integer 200) ///
-			 e_method(string) e_order(integer 1) e_lags(integer 0) e_alpha(real 0.05) rho(real -11) rho_max(real 0.2) cores(integer 1) pypinocheck set_seed(integer -1) force_joint_pi_optim]
+			 e_method(string) e_order(integer 1) e_lags(integer 0) e_alpha(real 0.05) rho(real -11) rho_max(real 0.2) cores(integer 1) pypinocheck set_seed(integer -1) force_joint_pi_optim jointlegacy solver(string)]
 
 	if mi("`pypinocheck'") & mi("$scpi_version_checked") {
 		python: version_checker()
@@ -30,7 +30,10 @@ version 16.0
 	}
 
 	if mi("`direc'") {
-		if `p' > 0 {
+		if `p' == 2 {
+			local direc "<="
+		}
+		if `p' == 1 {
 			local direc "=="
 		}
 		if `p' == 0 {
@@ -38,6 +41,10 @@ version 16.0
 		}
 	}
 
+	if !inlist(`p', 0, 1, 2) {
+		di as error "p must be 0, 1 or 2."
+		exit 198
+	}
 	if !mi("`p'") {
 		if `p' == 0 {
 			local p_str "no norm"
@@ -55,7 +62,7 @@ version 16.0
 	}
 
 	if "`lb'" != "0" & "`lb'" != "-inf" {
-		di as error "The option lb should be either 'zero' or '-inf'."
+		di as error "The option lb should be either '0' or '-inf'."
 		exit 198
 	}
 
@@ -121,7 +128,7 @@ version 16.0
 	ereturn local u_order           = "`u_order'"
 	ereturn local u_missp           = "`u_missp'"
 	ereturn local name              = "`name'"
-	ereturn local dir               = "`dire'"
+	ereturn local dir               = "`direc'"
 	ereturn local p                 = "`p_str'"
 	ereturn local cointegrated_data = "`cointegrated_data'"
 	ereturn local donors            = "`donors'"
@@ -131,9 +138,12 @@ version 16.0
 	ereturn local outcomevar        = "`outcomevar'"
 
 	ereturn scalar KMI = scalar(KMI)
-	ereturn scalar I = 1
+	ereturn scalar I = scalar(I)
 
 	ereturn matrix failed_sims     = failed_sims
+	ereturn matrix joint_failed_sims = joint_failed_sims
+	ereturn matrix bounds_joint = bounds_joint
+	ereturn local jointlegacy = "`jointlegacy'"
 	capture ereturn matrix e_var = e_var
 	capture ereturn matrix e_mean = e_mean
 	capture ereturn matrix u_var = u_var
@@ -213,6 +223,9 @@ def scpi_wrapper(p, dir, q, lb, name, V, u_missp, u_sigma, u_order, u_lags, u_al
         else:
             w_constr = {'name': str(name), 'Q': Q}
 
+    if name == "L1-L2" and Q is not None:
+        w_constr = {"name": name, "Q2": Q}
+
     if rho == -11:
         rho = None
 
@@ -234,7 +247,8 @@ def scpi_wrapper(p, dir, q, lb, name, V, u_missp, u_sigma, u_order, u_lags, u_al
 
     res_pi = scpi(data=df, w_constr=w_constr, V=V, Vmat=None, P=None, u_missp=u_missp_bool, u_sigma=u_sigma, u_order=u_order, u_lags=u_lags, u_design=None, u_alpha=u_alpha,
                   e_method=str(e_method), e_order=e_order, e_lags=e_lags, e_design=None, e_alpha=e_alpha, sims=sims, rho=rho, rho_max=rho_max, cores=cores,
-                  plot=False, w_bounds=None, e_bounds=None, verbose=True, pass_stata=True, force_joint_PI_optim=force_joint_pi_optim)
+                  plot=False, w_bounds=None, e_bounds=None, verbose=True, pass_stata=True, force_joint_PI_optim=force_joint_pi_optim,
+                  solver=Macro.getLocal("solver") or None, joint_legacy=bool(Macro.getLocal("jointlegacy")))
 
     class_type = res_pi.__class__.__name__
     Macro.setLocal("class_type", class_type)
@@ -357,14 +371,6 @@ def scpi_wrapper(p, dir, q, lb, name, V, u_missp, u_sigma, u_order, u_lags, u_al
         names = [ix2rn(row) for row in res_pi.CI_all_ls.index.tolist()]
         Matrix.setRowNames("CI_all_ls", names)
 
-        Matrix.create("e_mean", len(res_pi.CI_all_gaussian), 1, 0)
-        Matrix.store("e_mean", res_pi.e_mean)
-        Matrix.setRowNames("e_mean", names)
-
-        Matrix.create("e_var", len(res_pi.CI_all_gaussian), 1, 0)
-        Matrix.store("e_var", res_pi.e_var)
-        Matrix.setRowNames("e_var", names)
-
     if e_method == "qreg" or e_method == "all":
         Matrix.create("CI_all_qreg", len(res_pi.CI_all_qreg), len(res_pi.CI_all_qreg.columns), 0)
         Matrix.store("CI_all_qreg", res_pi.CI_all_qreg.values)
@@ -381,6 +387,13 @@ def scpi_wrapper(p, dir, q, lb, name, V, u_missp, u_sigma, u_order, u_lags, u_al
     Matrix.store("u_var", res_pi.u_var)
     Matrix.create("failed_sims",res_pi.failed_sims.shape[0], res_pi.failed_sims.shape[1], 0)
     Matrix.store("failed_sims", res_pi.failed_sims.values)
+    Matrix.create("joint_failed_sims", 2, res_pi.joint_failed_sims.shape[1], 0)
+    Matrix.store("joint_failed_sims", res_pi.joint_failed_sims.values)
+    Matrix.setRowNames("joint_failed_sims", ["lb", "ub"])
+    Matrix.create("bounds_joint", len(res_pi.bounds["joint"]), 2, 0)
+    Matrix.store("bounds_joint", res_pi.bounds["joint"].values)
+    Matrix.setColNames("bounds_joint", ["Lower", "Upper"])
+    Matrix.setRowNames("bounds_joint", [ix2rn(row) for row in res_pi.bounds["joint"].index.tolist()])
     Matrix.setRowNames("failed_sims", ['lb','ub'])
 
     names = res_pi.treated_units
@@ -481,7 +494,7 @@ def scpi_wrapper(p, dir, q, lb, name, V, u_missp, u_sigma, u_order, u_lags, u_al
 
 def version_checker():
     local_version = str(lver.__version__)
-    required_version = "4.0.0"
+    required_version = "4.1.0"
     if local_version == required_version:
         alert_version = "n"
     else:

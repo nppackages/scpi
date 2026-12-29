@@ -85,6 +85,9 @@ ECOS_get_dims <- function(Jtot, J, KMI, w.constr, I, red) {
 
   }
 
+  if (isTRUE(w.constr$lb == 0) && (w.constr$dir == "<=" || w.constr$p == "no norm")) {
+    dims$l <- dims$l + Jtot
+  }
   return(dims)
 }
 
@@ -168,6 +171,9 @@ ECOS_get_G <- function(Jtot, KMI, J, I, a, Q, w.constr, ns, red, scale) {
 
   }
 
+  if (isTRUE(w.constr$lb == 0) && (w.constr$dir == "<=" || w.constr$p == "no norm")) {
+    G <- rbind(cbind(-diag(Jtot), matrix(0, Jtot, KMI + ns)), G)
+  }
   return(methods::as(G, "sparseMatrix"))
 }
 
@@ -213,6 +219,9 @@ ECOS_get_h <- function(d, lb, J, Jtot, KMI, I, w.constr, Q1, Q2, red) {
 
   }
 
+  if (isTRUE(w.constr$lb == 0) && (w.constr$dir == "<=" || w.constr$p == "no norm")) {
+    h <- c(-lb, h)
+  }
   return(h)
 }
 
@@ -260,82 +269,40 @@ w.constr.OBJ <- function(w.constr, A, Z, V, J, KM, M) {
                      Q    = w.constr[["Q"]],
                      name = "lasso")
 
-  } else if (w.constr[["name"]] == "ridge") {
-
-    if (!("Q" %in% names(w.constr))) {
-
-      feature.id <- unlist(purrr::map(stringr::str_split(rownames(Z), "\\."), 2))
-
-      Qfeat <- c()
-      for (feat in unique(feature.id)) {
-        Af <- A[feature.id == feat, , drop = FALSE]
-        Zf <- Z[feature.id == feat, , drop = FALSE]
-        Vf <- V[feature.id == feat, feature.id == feat, drop = FALSE]
-
-        if (nrow(Af) >= 5) {
-          QQ <- tryCatch(
-                         {
-                           aux <- shrinkage.EST("ridge", Af, as.matrix(Zf), Vf, J, KM)
-                           Q <- aux$Q
-                         },
-                         warning = function(warn) {},
-                         error = function(err) {},
-                         finally = {})
-          Qfeat <- c(Qfeat, QQ)
-        } else {
-          aux <- list("lambda" = NA) # create list to avoid code crashing later on
-        }
-      }
-
-      # if features are too short just estimate the hyperparameter using all features
-      if (is.null(Qfeat)) Qfeat <- shrinkage.EST("ridge", A, as.matrix(Z), V, J, KM)$Q
-      w.constr[["Q"]]      <- max(min(Qfeat, na.rm = TRUE), .5)
-      w.constr[["lambda"]] <- aux$lambda
-    }
-
-    w.constr <- list(lb     = -Inf,
-                     p      = "L2",
-                     dir    = "<=",
-                     Q      = w.constr[["Q"]],
-                     name   = "ridge",
-                     lambda = w.constr[["lambda"]])
-
-  } else if (w.constr[["name"]] == "L1-L2") {
-
-    if (!("Q2" %in% names(w.constr))) {
-
+  } else if (w.constr[["name"]] %in% c("ridge", "L1-L2")) {
+    ridge <- w.constr$name == "ridge"
+    key <- if (ridge) "Q" else "Q2"
+    # The degrees-of-freedom calculation still needs lambda for a fixed radius.
+    if (is.null(w.constr[[key]]) || is.null(w.constr$lambda)) {
       feature.id <- unlist(purrr::map(stringr::str_split(rownames(Z), "\\."), 2))
       Qfeat <- c()
       for (feat in unique(feature.id)) {
-        Af <- A[feature.id == feat, , drop = FALSE]
-        Zf <- Z[feature.id == feat, , drop = FALSE]
-        Vf <- V[feature.id == feat, feature.id == feat, drop = FALSE]
-
-        if (nrow(Af) >= 5) {
-          QQ <- tryCatch({
-            aux <- shrinkage.EST("ridge", Af, as.matrix(Zf), Vf, J, KM)
-            Q2 <- aux$Q
-          }, warning=function(warn) {},
-          error=function(err) {}, finally = {})
-          Qfeat <- c(Qfeat, QQ)
-        } else {
-          aux <- list("lambda" = 0) # create list to avoid code crashing later on
+        rows <- feature.id == feat
+        if (sum(rows) < 5) next
+        fit <- tryCatch(shrinkage.EST("ridge", A[rows, , drop = FALSE],
+                                      as.matrix(Z[rows, , drop = FALSE]),
+                                      V[rows, rows, drop = FALSE], J, KM),
+                        error = function(err) NULL)
+        if (!is.null(fit) && is.finite(fit$Q)) {
+          Qfeat <- c(Qfeat, fit$Q)
+          aux <- fit
         }
       }
-
-      # if features are too short just estimate the hyperparameter using all features
-      if (is.null(Qfeat)) Qfeat <- shrinkage.EST("ridge", A, as.matrix(Z), V, J, KM)$Q
-      w.constr[["Q2"]]      <-  max(min(Qfeat, na.rm = TRUE), .5)
-      w.constr[["lambda"]] <- aux$lambda
+      if (!length(Qfeat)) {
+        aux <- shrinkage.EST("ridge", A, as.matrix(Z), V, J, KM)
+        Qfeat <- aux$Q
+      }
+      if (is.null(w.constr[[key]])) w.constr[[key]] <- max(min(Qfeat), .5)
+      if (is.null(w.constr$lambda)) w.constr$lambda <- aux$lambda
     }
 
-    w.constr <- list(lb     = 0,
-                     p      = "L1-L2",
-                     dir    = "==/<=",
-                     Q      = 1,
-                     Q2     = w.constr[["Q2"]],
-                     name   = "L1-L2",
-                     lambda = w.constr[["lambda"]])
+    if (ridge) {
+      w.constr <- list(lb = -Inf, p = "L2", dir = "<=", Q = w.constr$Q,
+                       name = "ridge", lambda = w.constr$lambda)
+    } else {
+      w.constr <- list(lb = 0, p = "L1-L2", dir = "==/<=", Q = 1,
+                       Q2 = w.constr$Q2, name = "L1-L2", lambda = w.constr$lambda)
+    }
 
   } else {
 
@@ -362,8 +329,26 @@ w.constr.OBJ <- function(w.constr, A, Z, V, J, KM, M) {
       stop("Specify either lb = 0 or lb = -Inf.")
     }
 
-    w.constr[["lb"]]   <- w.constr[["lb"]]
-    w.constr[["name"]] <- "user provided"
+    if (w.constr$p == "no norm") {
+      w.constr$dir <- "NULL"
+    } else if (w.constr$p == "L1-L2") {
+      if (w.constr$lb != 0 || w.constr$dir != "==/<=" || is.null(w.constr$Q2)) {
+        stop("L1-L2 requires lb = 0, dir = '==/<=' and a second radius Q2.")
+      }
+    } else if (w.constr$dir != "<=" && !(w.constr$p == "L1" && w.constr$dir == "==" && w.constr$lb == 0)) {
+      stop("Norm equality requires p = 'L1' and lb = 0. Otherwise use dir = '<='.")
+    }
+    if (w.constr$p %in% c("L2", "L1-L2") && is.null(w.constr$lambda)) {
+      w.constr$lambda <- w.constr.OBJ(list(name = "ridge", Q = w.constr$Q), A, Z, V, J, KM, M)$lambda
+    }
+    w.constr$name <- if (w.constr$p == "L1-L2") "L1-L2" else "user provided"
+  }
+  if (w.constr$p != "no norm") {
+    for (radius in list(w.constr[["Q"]], w.constr[["Q2"]])) {
+      if (!is.null(radius) && (!is.numeric(radius) || length(radius) != 1 || !is.finite(radius) || radius < 0)) {
+        stop("The norm bound must be finite and nonnegative.")
+      }
+    }
   }
   return(w.constr)
 }
@@ -393,7 +378,7 @@ shrinkage.EST <- function(method, A, Z, V, J, KM) {
     # reduce dimensionality of the problem if more params than obs
     if (is.nan(Q) || (nrow(Z) <= ncol(Z) + 10)) {
       lasso.cols <- b.est(A = A, Z = Z, J = J, KM = KM, V = V, CVXR.solver = "CLARABEL",
-                          w.constr = list(name = "lasso", dir = "<=", lb = 0, p = "L1", Q = 1))
+                          w.constr = list(name = "lasso", dir = "<=", lb = -Inf, p = "L1", Q = 1))
       active.cols <- abs(lasso.cols) > 1e-8
       if (sum(active.cols) >= (max(nrow(A) - 10, 2)) ) {
         active.cols <-  rank(-abs(lasso.cols)) <= max(nrow(A) - 10, 2)
@@ -443,7 +428,7 @@ b.est <- function(A, Z, J, KM, w.constr, V, CVXR.solver = "CLARABEL") {
     Q2 <- NULL
   }
 
-  if (p == "no norm") {
+  if (p == "no norm" && lb == -Inf) {
     b <- b.est.lm(A, Z, V)
     if (!is.null(b)) {
       b <- as.numeric(b)
@@ -455,27 +440,18 @@ b.est <- function(A, Z, J, KM, w.constr, V, CVXR.solver = "CLARABEL") {
   x <- CVXR::Variable(J + KM)
   objective <- CVXR::Minimize(CVXR::quad_form(A - Z %*% x, V))
 
-  if (p == "no norm") { # least squares
-    constraints <- list()
-
-  } else if (p == "L1") {
-    if (dire == "==") { # simplex
-      constraints <- list(CVXR::sum_entries(x[1:J]) == QQ, x[1:J] >= lb)
-    } else if (dire == "<=") { # lasso
-      constraints <- list(CVXR::norm1(x[1:J]) <= QQ)
-    }
-
-  } else if (p == "L2") { # ridge
+  constraints <- if (is.finite(lb)) list(x[1:J] >= lb) else list()
+  if (p == "L1") {
     if (dire == "==") {
-      constraints <- list(CVXR::sum_squares(x[1:J]) == CVXR::power(QQ, 2))
-    } else if (dire == "<=") {
-      constraints <- list(CVXR::sum_squares(x[1:J]) <= CVXR::power(QQ, 2))
+      constraints <- c(constraints, list(CVXR::sum_entries(x[1:J]) == QQ))
+    } else {
+      constraints <- c(constraints, list(CVXR::norm1(x[1:J]) <= QQ))
     }
-
+  } else if (p == "L2") {
+    constraints <- c(constraints, list(CVXR::sum_squares(x[1:J]) <= QQ^2))
   } else if (p == "L1-L2") {
-    constraints <- list(CVXR::sum_entries(x[1:J]) == QQ,
-                        CVXR::power(CVXR::cvxr_norm(x[1:J], 2), 2) <= CVXR::power(Q2, 2),
-                        x[1:J] >= lb)
+    constraints <- c(constraints, list(CVXR::sum_entries(x[1:J]) == QQ,
+                                      CVXR::power(CVXR::cvxr_norm(x[1:J], 2), 2) <= CVXR::power(Q2, 2)))
   }
 
   # num_iter required in large lasso/L1-L2/ridge problems is often >10k, which is the default in OSQP/ECOS
@@ -532,7 +508,7 @@ b.est.multi <- function(A, Z, J, KMI, I, w.constr, V, CVXR.solver = "CLARABEL") 
     constraints <- list()
   }
 
-  if (p == "no norm") {
+  if (p == "no norm" && lb == -Inf) {
     b <- b.est.lm(A, Z, V)
     if (!is.null(b)) {
       b <- as.matrix(b)
@@ -896,6 +872,9 @@ e.des.prep <- function(B, C, P, e.order, e.lags, res, sc.pred, Y.donors, out.fea
       stop(paste("The matrix e.design has", nrow(e.design), "rows when", nrow(e.res),
                  "where expected!"))
     }
+    if (ncol(e.design) != ncol(e.des.1)) {
+      stop("The columns of e.design must match the post-treatment predictors.")
+    }
     e.des.0 <- e.design
   }
 
@@ -1123,7 +1102,7 @@ insampleUncertaintyGet <- function(Z.na, V.na, P.na, beta, Sigma.root, J, KMI, I
 
 insampleUncertaintyGetDiag <- function(Z.na, V.na, P.na, beta, Sigma.root, J, KM, I,
                                        w.constr.inf, Q.star, Q2.star, lb, TT, sims, cores, verbose,
-                                       w.lb.est, w.ub.est, sc.effect) {
+                                       w.lb.est, w.ub.est, sc.effect, joint.legacy = FALSE) {
 
   Z.na.t <- Matrix::t(Z.na)
   Q <- Z.na.t %*% V.na %*% Z.na / TT
@@ -1373,9 +1352,13 @@ insampleUncertaintyGetDiag <- function(Z.na, V.na, P.na, beta, Sigma.root, J, KM
       if (tr == 1) {
         vsig.lb <- vsig.tr.lb / Ieff
         vsig.ub <- vsig.tr.ub / Ieff
-      } else {
+      } else if (joint.legacy) {
         vsig.lb <- ifelse(is.na(vsig.lb), 0, vsig.lb) + ifelse(is.na(vsig.tr.lb), 0, vsig.tr.lb) / Ieff
         vsig.ub <- ifelse(is.na(vsig.ub), 0, vsig.ub) + ifelse(is.na(vsig.tr.ub), 0, vsig.tr.ub) / Ieff
+      } else {
+        # Missing unit contributions invalidate this draw at this horizon.
+        vsig.lb <- vsig.lb + vsig.tr.lb / Ieff
+        vsig.ub <- vsig.ub + vsig.tr.ub / Ieff
       }
     }
   }
@@ -1488,7 +1471,7 @@ scpi.out <- function(res, x, eval, e.method, alpha, e.lb.est, e.ub.est, verbose,
   }
 
   # if model is heavily misspecified just give up on out-of-sample uncertainty
-  if (out.feat[[1]] == FALSE) {
+  if ((e.lb.est || e.ub.est) && !out.feat[[1]]) {
     if (any(lb > 0)) lb <- rep(min(lb), length(lb))
     if (any(ub < 0)) ub <- rep(max(ub), length(ub))
   }
@@ -1499,54 +1482,76 @@ scpi.out <- function(res, x, eval, e.method, alpha, e.lb.est, e.ub.est, verbose,
 
 simultaneousPredGet <- function(vsig, T1, T1.tot, I, u.alpha, e.alpha, e.res.na, e.des.0.na, e.des.1,
                                 w.lb.est, w.ub.est, w.bounds, w.name, effect, out.feat,
-                                e.lb = NULL, e.ub = NULL, e.1 = NULL) {
-
-  vsigUB <- vsig[, (T1.tot + 1):(2 * T1.tot), drop = FALSE]
-  vsigLB <- vsig[, 1:T1.tot, drop = FALSE]
-
-  if (is.null(e.lb) || is.null(e.ub) || is.null(e.1)) {
-    pi.e   <- scpi.out(res = e.res.na, x = e.des.0.na, eval = e.des.1,
+                                e.lb = NULL, e.ub = NULL, e.1 = NULL, e.2 = NULL,
+                                e.bounds = NULL, joint.legacy = FALSE, eligible = rep(TRUE, T1.tot)) {
+  sizes <- unlist(T1)
+  if (length(sizes) != I || sum(sizes) != T1.tot || any(sizes < 1)) {
+    stop("The simultaneous groups must partition the post-treatment predictions.")
+  }
+  supplied <- if (is.null(e.bounds)) c(FALSE, FALSE) else colSums(!is.na(e.bounds)) > 0
+  if (!all(supplied)) {
+    if (is.null(e.lb) || is.null(e.ub) || is.null(e.1)) {
+      pi.e <- scpi.out(res = e.res.na, x = e.des.0.na, eval = e.des.1,
                        e.method = "gaussian", alpha = e.alpha / 2, e.lb.est = TRUE,
-                       e.ub.est =  TRUE, effect = effect, out.feat = out.feat)
-    e.lb <- pi.e$lb
-    e.ub <- pi.e$ub
-    e.1 <- pi.e$e.1
+                       e.ub.est = TRUE, effect = effect, out.feat = out.feat)
+      e.lb <- pi.e$lb
+      e.ub <- pi.e$ub
+      e.1 <- pi.e$e.1
+      e.2 <- pi.e$e.2
+    }
+    sig <- if (is.null(e.2)) (e.ub - e.lb) / (2 * sqrt(2 * log(2 / e.alpha))) else sqrt(e.2)
   }
-
-  w.lb.joint <- w.ub.joint <- c()
-
-  j.min <- 1
-
+  estimate <- c(w.lb.est, w.ub.est)
+  failed <- matrix(0, nrow = 2L, ncol = I, dimnames = list(c("lb", "ub"), names(sizes)))
+  joint <- matrix(NA_real_, nrow = T1.tot, ncol = 2L)
+  start <- 0L
   for (i in seq_len(I)) {
-    j.max <- T1[[i]] + j.min - 1
-
-    lb.joint <- quantile(apply(vsigLB[, j.min:j.max, drop = FALSE], 1, min, na.rm = TRUE), probs = u.alpha / 2)
-    ub.joint <- quantile(apply(vsigUB[, j.min:j.max, drop = FALSE], 1, max, na.rm = TRUE), probs = (1 - u.alpha / 2))
-
-    w.lb.joint <- c(w.lb.joint, rep(lb.joint, T1[[i]]))
-    w.ub.joint <- c(w.ub.joint, rep(ub.joint, T1[[i]]))
-    j.min <- j.max + 1
-
-  }
-
-  eps <- 1
-  if (length(e.1) > 1) {
-    eps <- c()
-    for (i in seq_len(I)) {
-      eps <- c(eps, rep(sqrt(log(T1[[i]] + 1)), T1[[i]]))
+    rows <- start + seq_len(sizes[[i]])
+    start <- start + sizes[[i]]
+    rows <- rows[eligible[rows]]
+    size <- length(rows)
+    if (!size) {
+      failed[, i] <- NA_real_
+      next
+    }
+    if (!all(supplied) && !joint.legacy) {
+      # JSS section 4.4. Use a common radius and retain the conditional means.
+      radius <- max(sig[rows]) * sqrt(2 * log(2 * size / e.alpha))
+    }
+    for (k in 1:2) {
+      if (estimate[k]) {
+        block <- vsig[, rows + (k - 1L) * T1.tot, drop = FALSE]
+        good <- rowSums(!is.finite(block)) == 0L
+        failed[k, i] <- 100 * mean(!good)
+        extreme <- if (k == 1L) min else max
+        level <- if (k == 1L) u.alpha / 2 else 1 - u.alpha / 2
+        if (joint.legacy) {
+          w <- quantile(apply(block, 1, extreme, na.rm = TRUE), level, names = FALSE)
+        } else {
+          if (!all(good)) {
+            warning("Joint group ", i, ", ", if (k == 1L) "lower" else "upper",
+                    " side lost ", sum(!good), " of ", length(good), " draws.",
+                    if (!any(good)) " No complete draws. Bound unavailable.", call. = FALSE)
+          }
+          w <- if (any(good)) {
+            quantile(apply(block[good, , drop = FALSE], 1, extreme), level, names = FALSE)
+          } else NA_real_
+        }
+      } else {
+        w <- w.bounds[rows, k]
+      }
+      if (supplied[k]) {
+        e <- e.bounds[rows, k]
+      } else if (joint.legacy) {
+        factor <- if (length(e.1) > 1) sqrt(log(size + 1)) else 1
+        e <- (if (k == 1L) e.lb else e.ub)[rows] * factor
+      } else {
+        e <- e.1[rows] + (if (k == 1L) -radius else radius)
+      }
+      joint[rows, k] <- w + e
     }
   }
-
-  e.lb.joint <- e.lb * eps
-  e.ub.joint <- e.ub * eps
-
-  if (w.lb.est == FALSE) w.lb.joint <- w.bounds[, 1]
-  if (w.ub.est == FALSE) w.ub.joint <- w.bounds[, 2]
-
-  MU <- e.ub.joint + w.ub.joint
-  ML <- e.lb.joint + w.lb.joint
-
-  return(list(MU = MU, ML = ML))
+  list(ML = joint[, 1], MU = joint[, 2], failed = failed)
 }
 
 # square root matrix
@@ -1867,14 +1872,10 @@ ci2df <- function(CI, type) {
   return(df)
 }
 
-detectConstant <- function(x, scale.x = 1) {
-  x <- x*scale.x
-  n <- nrow(na.omit(x))
-  col.keep <- apply(x, 2, function(j) sum(j == 1, na.rm = TRUE)) != n # remove double constant
-  col.keep2 <- colSums(as.matrix(x), na.rm = TRUE) != 0 # remove constant other features
-  x <- cbind(x[, (col.keep & col.keep2), drop = FALSE], 1)
-  x <- x/scale.x
-  return(x)
+detectConstant <- function(x, scale.x = 1, reference = x) {
+  # Select predictors once from the training data, including for a single horizon.
+  keep <- apply(reference, 2, function(j) !all(j == 1) && !all(j == 0))
+  cbind(x[, keep, drop = FALSE], 1 / scale.x)
 }
 
 trendRemove <- function(mat) {

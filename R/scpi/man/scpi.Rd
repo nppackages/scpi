@@ -9,7 +9,7 @@ scpi(
   w.constr = NULL,
   V = "separate",
   V.mat = NULL,
-  solver = "CLARABEL",
+  solver = NULL,
   P = NULL,
   u.missp = TRUE,
   u.sigma = "HC1",
@@ -32,7 +32,8 @@ scpi(
   e.bounds = NULL,
   force.joint.PI.optim = FALSE,
   save.data = NULL,
-  verbose = TRUE
+  verbose = TRUE,
+  joint.legacy = FALSE
 )
 }
 \arguments{
@@ -62,9 +63,10 @@ equivalent. See the \strong{Details} section for more.}
 \deqn{(\mathbf{A}-\mathbf{B}\mathbf{w}-\mathbf{C}\mathbf{r})'\mathbf{V}(\mathbf{A}-\mathbf{B}\mathbf{w}-\mathbf{C}\mathbf{r}).}
 See the \strong{Details} section for more information on how to prepare this matrix.}
 
-\item{solver}{a string containing the name of the solver used by \code{CVXR} when computing the weights. You can check which solvers are available
-on your machine by running \code{CVXR::installed_solvers()}. More information on what different solvers do can be found
-at the following link https://cvxr.rbind.io/cvxr_examples/cvxr_using-other-solvers/. "CLARABEL" is the default in all cases.}
+\item{solver}{optional \code{CVXR} solver for weight estimation. With \code{NULL} the default
+is OSQP for named lasso fits and CLARABEL otherwise. Run \code{CVXR::installed_solvers()}
+for available solvers. Unconstrained least squares uses a direct fit when possible.
+This option does not change the ECOS solver used for simulations.}
 
 \item{P}{a \eqn{I\cdot T_1\times I\cdot (J+KM)} matrix containing the design matrix to be used to obtain the predicted.
 post-intervention outcome of the synthetic control unit. \eqn{T_1} is the number of post-treatment periods,
@@ -100,8 +102,8 @@ to \code{e.order = 0}. See the \strong{Details} section for more information.}
 The default is \code{e.order = 1}, however if there is risk of over-fitting, the command automatically sets it
 to \code{e.order = 0}. See the \strong{Details} section for more information.}
 
-\item{e.design}{a matrix with the same number of rows of \eqn{\mathbf{A}} and \eqn{\mathbf{B}} and whose columns specify the design matrix
-to be used when modeling the estimated out-of-sample residuals \eqn{\mathbf{e}}.}
+\item{e.design}{optional design matrix for out-of-sample residuals. Its rows correspond to
+pre-treatment outcome residuals and its columns must match the post-treatment predictors.}
 
 \item{e.alpha}{a scalar specifying the confidence level for out-of-sample uncertainty, i.e. 1 - \code{e.alpha} is the confidence level.}
 
@@ -120,14 +122,13 @@ directory. For more options see \code{\link{scplot}}.}
 
 \item{plot.name}{a string containing the name of the plot (the format is by default .png). For more options see \code{\link{scplot}}.}
 
-\item{w.bounds}{a \eqn{N_1\cdot T_1\times 2} matrix with the user-provided bounds on \eqn{\beta}. If \code{w.bounds} is provided, then
-the quantification of in-sample uncertainty is skipped. It is possible to provide only the lower bound or the upper bound
-by filling the other column with \code{NA}s.}
+\item{w.bounds}{optional two-column matrix of in-sample error bounds with one row per
+prediction. Supply finite lower and upper columns or leave either column entirely
+\code{NA} to estimate that side. A supplied side is used for both pointwise and
+simultaneous intervals. The user must ensure it is valid for simultaneous inference.}
 
-\item{e.bounds}{a \eqn{N_1\cdot T_1\times 2} matrix with the user-provided bounds on \eqn{(\widehat{\mathbf{w}},
-\widehat{\mathbf{r}})^{\prime}}. If \code{e.bounds} is provided, then
-the quantification of out-of-sample uncertainty is skipped. It is possible to provide only the lower bound or the upper bound
-by filling the other column with \code{NA}s.}
+\item{e.bounds}{optional two-column matrix of out-of-sample error bounds. The same
+ordering, missing-value rules and simultaneous coverage requirement as for \code{w.bounds} apply.}
 
 \item{force.joint.PI.optim}{this option is here mostly for backward-compatibility. If FALSE (the default) it solves a separate optimization problem for each
 treated unit when it comes to quantify in-sample uncertainty as long as the weighting matrix \eqn{\mathbf{V}} is diagonal.
@@ -137,6 +138,16 @@ we detail in the main paper (Cattaneo, Feng, Palomba, and Titiunik (2027)). The 
 \item{save.data}{a character specifying the name and the path of the saved dataframe containing the processed data used to produce the plot.}
 
 \item{verbose}{if \code{TRUE} prints additional information in the console.}
+
+\item{joint.legacy}{if \code{TRUE}, use the historical 4.0 joint-band calculation
+and single-unit plot convention for replication. This does not undo other fixes.
+By default, each side uses draws complete across all predictions in its group.
+The Gaussian out-of-sample component keeps each conditional mean and uses the common
+radius \eqn{\max_j \sigma_j \sqrt{2\log(2L/\alpha)}} for \eqn{L} predictions and
+\eqn{\alpha} equal to \code{e.alpha}. Unit-time effects are grouped by treated unit.
+Unit or time effects form one group. Lost draws generate a warning. With no complete
+draws the affected side is \code{NA}. Missing predictors or required lags retain their dates
+with missing intervals. Joint bands cover only estimable dates.}
 }
 \value{
 The function returns an object of class 'scpi' containing three lists. The first list is labeled 'data' and contains used
@@ -214,6 +225,8 @@ The third list is labeled 'inference.results' and contains all the inference-rel
 \item{Q.star}{a list containing the regularized constraint on the norm.}
 \item{sims}{an integer indicating the number of simulations used in quantifying in-sample uncertainty.}
 \item{failed.sims}{a matrix containing the percentage of failed simulations per post-treatment period to estimate lower and upper bounds.}
+\item{joint.failed.sims}{percentages of incomplete simulations by side (rows) and simultaneous group (columns).}
+\item{joint.legacy}{whether the historical joint-band calculation was requested.}
 }
 \description{
 The command implements estimation and inference procedures for Synthetic Control (SC) methods using least squares,

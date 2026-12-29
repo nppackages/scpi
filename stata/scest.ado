@@ -1,5 +1,5 @@
-*! Date        : 1 Jun 2026
-*! Version     : 4.0.0
+*! Date        : 29 Dec 2026
+*! Version     : 4.1.0
 *! Authors     : Matias D. Cattaneo, Yingjie Feng, Filippo Palomba, Rocio Titiunik
 *! Email       : matias.d.cattaneo@gmail.com
 *! Description : Synthetic control estimation
@@ -8,7 +8,7 @@ capture program drop scest
 program define scest, eclass
 version 16.0
 
-	syntax , dfname(string) [name(string) p(integer 1) direc(string) q(real -11.92) lb(string) V(string) pypinocheck]
+	syntax , dfname(string) [name(string) p(integer 1) direc(string) q(real -11.92) lb(string) V(string) solver(string) pypinocheck]
 
 	if mi("`pypinocheck'") & mi("$scpi_version_checked") {
 		python: version_checker()
@@ -29,7 +29,10 @@ version 16.0
 	}
 
 	if mi("`direc'") {
-		if `p' > 0 {
+		if `p' == 2 {
+			local direc "<="
+		}
+		if `p' == 1 {
 			local direc "=="
 		}
 		if `p' == 0 {
@@ -37,6 +40,10 @@ version 16.0
 		}
 	}
 
+	if !inlist(`p', 0, 1, 2) {
+		di as error "p must be 0, 1 or 2."
+		exit 198
+	}
 	if !mi("`p'") {
 		if `p' == 0 {
 			local p_str "no norm"
@@ -54,7 +61,7 @@ version 16.0
 	}
 
 	if "`lb'" != "0" & "`lb'" != "-inf" {
-		di as error "The option lb should be either 'zero' or '-inf'."
+		di as error "The option lb should be either '0' or '-inf'."
 		exit 198
 	}
 
@@ -77,7 +84,7 @@ version 16.0
 	ereturn clear
 
 	ereturn local name              = "`name'"
-	ereturn local dir               = "`dire'"
+	ereturn local dir               = "`direc'"
 	ereturn local p                 = "`p_str'"
 	ereturn local cointegrated_data = "`cointegrated_data'"
 	ereturn local donors            = "`donors'"
@@ -143,14 +150,16 @@ def scest_wrapper(p, dir, QQ, lb, name, V, dfname):
         lb = -numpy.inf
 
     if name == "None":
-        w_constr = {'p': p, 'dir': dire, 'Q': QQ, 'lb': lb}
+        w_constr = {'p': p, 'dir': dire, 'Q': 1 if QQ is None else QQ, 'lb': lb}
     else:
         if QQ is None:
             w_constr = {'name': str(name)}
         else:
             w_constr = {'name': str(name), 'Q': QQ}
 
-    res_est = scest(df, w_constr = w_constr, Vmat = None, V = V)
+    if name == "L1-L2" and QQ is not None:
+        w_constr = {"name": name, "Q2": QQ}
+    res_est = scest(df, w_constr=w_constr, Vmat=None, V=V, solver=Macro.getLocal("solver") or None)
 
     class_type = res_est.__class__.__name__
     Macro.setLocal("class_type", class_type)
@@ -326,7 +335,7 @@ def scest_wrapper(p, dir, QQ, lb, name, V, dfname):
 
 def version_checker():
     local_version = str(lver.__version__)
-    required_version = "4.0.0"
+    required_version = "4.1.0"
     if local_version == required_version:
         alert_version = "n"
     else:

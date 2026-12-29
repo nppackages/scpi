@@ -1,5 +1,5 @@
-*! Date        : 1 Jun 2026
-*! Version     : 4.0.0
+*! Date        : 29 Dec 2026
+*! Version     : 4.1.0
 *! Authors     : Matias D. Cattaneo, Yingjie Feng, Filippo Palomba, Rocio Titiunik
 *! Email       : matias.d.cattaneo@gmail.com
 *! Description : Data preparation for scest or scpi
@@ -86,7 +86,7 @@ def ix2rn(s):
 
 def version_checker():
     local_version = str(lver.__version__)
-    required_version = "4.0.0"
+    required_version = "4.1.0"
     if local_version == required_version:
         alert_version = "n"
     else:

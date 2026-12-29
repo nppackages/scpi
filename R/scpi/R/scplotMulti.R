@@ -26,8 +26,8 @@
 #' If set to 'series' (default), the actual and synthetic time series are reported.
 #' @param e.out a logical specifying whether out-of-sample uncertainty should be included in the plot(s).
 #' @param joint a logical specifying whether simultaneous prediction intervals should be included in the plot(s). It requires \code{e.out = TRUE}.
-#' @param col.treated a string specifying the color for the treated unit series. Find the full list at \url{http://sape.inf.usi.ch/quick-reference/ggplot2/colour}.
-#' @param col.synth a string specifying the color for the synthetic unit series. Find the full list at \url{http://sape.inf.usi.ch/quick-reference/ggplot2/colour}. 
+#' @param col.treated a string specifying the color for the treated unit series. Find the full list at \url{https://sape.inf.usi.ch/quick-reference/ggplot2/colour}.
+#' @param col.synth a string specifying the color for the synthetic unit series. Find the full list at \url{https://sape.inf.usi.ch/quick-reference/ggplot2/colour}.
 #' @param scales should axes scales be fixed ("fixed", the default), free ("free"), or free in one dimension ("free_x", "free_y")?
 #' @param point.size a scalar controlling the size of points in the scatter plot. Default is 1.5.
 #' @param ncols an integer controlling the number of columns in the plot.

@@ -9,7 +9,7 @@ scest(
   w.constr = NULL,
   V = "separate",
   V.mat = NULL,
-  solver = "CLARABEL",
+  solver = NULL,
   plot = FALSE,
   plot.name = NULL,
   plot.path = NULL,
@@ -41,9 +41,10 @@ equivalent. See the \strong{Details} section for more.}
 \deqn{(\mathbf{A}-\mathbf{B}\mathbf{w}-\mathbf{C}\mathbf{r})'\mathbf{V}(\mathbf{A}-\mathbf{B}\mathbf{w}-\mathbf{C}\mathbf{r}).}
 See the \strong{Details} section for more information on how to prepare this matrix.}
 
-\item{solver}{a string containing the name of the solver used by \code{CVXR} when computing the weights. You can check which solvers are available
-on your machine by running \code{CVXR::installed_solvers()}. More information on what different solvers do can be found
-at the following link https://cvxr.rbind.io/cvxr_examples/cvxr_using-other-solvers/. "CLARABEL" is the default in all cases.}
+\item{solver}{optional \code{CVXR} solver for weight estimation. With \code{NULL} the default
+is OSQP for named lasso fits and CLARABEL otherwise. Run \code{CVXR::installed_solvers()}
+for available solvers. Unconstrained least squares uses a direct fit when possible.
+This option does not change the ECOS solver used for simulations.}
 
 \item{plot}{a logical specifying whether \code{\link{scplot}} should be called and a plot saved in the current working
 directory. For more options see \code{\link{scplot}}.}
@@ -127,7 +128,7 @@ or the L2 (\code{p = "L2"}) norm of the weights and imposing no constraint on th
 Second, \code{Q} specifies the value of the constraint on the norm of the weights.
 Third, \code{lb} sets the lower bound of each component of the vector of weights.
 Fourth, \code{dir} sets the direction of the constraint on the norm in case \code{p = "L1"}
-or \code{p = "L2"}. If \code{dir = "=="}, then
+or \code{p = "L2"}. Equality requires \code{p = "L1"} and \code{lb = 0}. If \code{dir = "=="}, then
 \deqn{||\mathbf{w}||_p = Q,\:\:\: w_j \geq lb,\:\: j =1,\ldots,J}
 If instead \code{dir = "<="}, then
 \deqn{||\mathbf{w}||_p \leq Q,\:\:\: w_j \geq lb,\:\: j =1,\ldots,J}
@@ -158,7 +159,7 @@ is estimated via ordinary least squares.}
 
 \item{If \code{name == "L1-L2"}, then
 \deqn{||\mathbf{w}||_1 = 1,\:\:\: ||\mathbf{w}||_2 \leq Q, \:\:\: w_j \geq 0,\:\: j =1,\ldots,J.}
-where \eqn{Q} is a tuning parameter computed as in the "ridge" case.}
+where \eqn{Q} is computed as in the "ridge" case or supplied as \code{Q2}.}
 }}
 
 \item{\strong{Weighting Matrix.}

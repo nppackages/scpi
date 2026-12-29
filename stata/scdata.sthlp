@@ -1,5 +1,5 @@
 {smcl}
-{* *!version 4.0.0 2026-06-01}{...}
+{* *!version 4.1.0 2026-12-29}{...}
 {viewerjumpto "Syntax" "scdata##syntax"}{...}
 {viewerjumpto "Description" "scdata##description"}{...}
 {viewerjumpto "Options" "scdata##options"}{...}

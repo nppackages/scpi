@@ -2,6 +2,23 @@
 
 The `scpi_pkg` package provides Python implementations of estimation and inference procedures for Synthetic Control methods.
 
+## Point solvers and simultaneous intervals
+
+Version 4.1.0 accepts a `solver` argument in `scest` and `scpi`.
+Python uses OSQP for lasso and ECOS for other point fits. If a default fit
+fails, Python warns and retries with Clarabel when available. An explicit
+choice is always respected. See `cvxpy.installed_solvers()` for available
+solvers. Inference simulations use ECOS.
+Quantile regressions use statsmodels. If a fit fails to converge, the package
+warns and retries with the HiGHS solver included in SciPy.
+
+For joint intervals, the default uses complete draws within each group and
+side. Check `joint_failed_sims` for the percentage of draws lost. Supply
+only bounds valid for simultaneous use when requesting joint intervals.
+Use `joint_legacy=True` to reproduce the earlier joint-band calculation.
+For exact replication, also retain the original package and solver versions,
+data, options and seed.
+
 ## Authors
 
 Matias D. Cattaneo, Princeton University (<matias.d.cattaneo@gmail.com>)
@@ -40,7 +57,6 @@ from scpi_pkg.scplotMulti import scplotMulti
 ## Dependencies
 
 - cvxpy          (>= 1.1.18)
-- dask            (>= 2021.04.0)
 - ecos            (>= 2.0.7)
 - luddite         (>= 1.0.2)
 - numpy         (>= 1.20.1)

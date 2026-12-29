@@ -4,28 +4,21 @@ Created on Mon Aug 16 09:58:31 2021
 
 @author: Matias D. Cattaneo, Yingjie Feng, Filippo Palomba, Rocio Titiunik
 """
-# Temporary code to suppress pandas FutureWarning
 import warnings
-warnings.simplefilter(action='ignore', category=FutureWarning)
-warnings.filterwarnings("ignore", category=RuntimeWarning)
-from statsmodels.tools.sm_exceptions import IterationLimitWarning
-warnings.filterwarnings("ignore", category=IterationLimitWarning)
-warnings.filterwarnings(action='ignore', message='All-NaN slice encountered')
-warnings.filterwarnings(action='ignore', message='Mean of empty slice')
 
-import pandas
-pandas.options.mode.chained_assignment = None
 import numpy
 import pandas
 import ecos
 import os
 import cvxpy
-import shutil
+from concurrent.futures import ThreadPoolExecutor
 import statsmodels.api as sm
+from statsmodels.tools.sm_exceptions import ConvergenceWarning, IterationLimitWarning
 from math import sqrt, log, ceil, floor
 from copy import deepcopy
 from sklearn.preprocessing import PolynomialFeatures
 from scipy import sparse
+from scipy.optimize import linprog
 from scipy.linalg import eigh
 
 
@@ -63,7 +56,7 @@ def ECOS_get_n_slacks(p, dire, Jtot, iota):
     return ns
 
 
-def ECOS_get_dims(Jtot, J, KMI, p, dire, iota, red):
+def ECOS_get_dims(Jtot, J, KMI, p, dire, iota, red, bounded=False):
 
     if p == "L1" and dire == "==":  # simplex
         dims = {'l': Jtot + 1, 'q': [Jtot + KMI + 2 - red]}
@@ -80,6 +73,8 @@ def ECOS_get_dims(Jtot, J, KMI, p, dire, iota, red):
     elif p == "no norm":  # ols
         dims = {'l': 1, 'q': [Jtot + KMI + 2 - red]}
 
+    if bounded:
+        dims["l"] += Jtot
     return dims
 
 
@@ -96,7 +91,7 @@ def blockdiag(iota, Jtot, J, KMI, ns, slack=False):
 
     for i in range(iota):
         if i > 0:
-            j_lb = j_ub + 1
+            j_lb = j_ub  # Python slices exclude the right endpoint.
             j_ub = j_lb + J[i]
 
         mat[i, j_lb:j_ub] = 1
@@ -129,18 +124,8 @@ def blockdiagRidge(Jtot, J, KMI, iota):
 def ECOS_get_A(J, Jtot, KMI, iota, p, dire, ns):
 
     if (p == "L1" and dire == "==") or (p == "L1-L2"):  # simplex, L1-L2
-        A = blockdiag(iota, Jtot, J, KMI, ns)
-
-    elif p == "L1" and dire == "<=":  # lasso
-        A = numpy.zeros((1, Jtot + KMI + ns))
-
-    elif p == "L2" and dire == "<=":  # ridge
-        A = numpy.zeros((1, Jtot + KMI + ns))
-
-    elif p == "no norm":  # ols
-        A = numpy.zeros((1, Jtot + KMI + ns))
-
-    return sparse.csc_matrix(A)
+        return sparse.csc_matrix(blockdiag(iota, Jtot, J, KMI, ns))
+    return None
 
 
 def ECOS_get_c(xt, ns):
@@ -157,12 +142,12 @@ def ECOS_get_b(Q1, p, dire):
         b = numpy.array(Q1, dtype=numpy.float32)
 
     else:
-        b = numpy.zeros(1, dtype=numpy.float32)
+        b = None
 
     return b
 
 
-def ECOS_get_G(Jtot, KMI, J, iota, a, Q, p, dire, ns, red, scale):
+def ECOS_get_G(Jtot, KMI, J, iota, a, Q, p, dire, ns, red, scale, bounded=False):
 
     if p == "L1" and dire == "==":
 
@@ -220,10 +205,12 @@ def ECOS_get_G(Jtot, KMI, J, iota, a, Q, p, dire, ns, red, scale):
                                -2 * numpy.concatenate((Q, numpy.zeros((Jtot + KMI - red, 1))), axis=1)),
                               axis=0)
 
+    if bounded:
+        G = numpy.vstack((-numpy.eye(Jtot, G.shape[1]), G))
     return sparse.csc_matrix(numpy.real(G))
 
 
-def ECOS_get_h(d, lb, J, Jtot, KMI, iota, p, dire, Q1, Q2, red):
+def ECOS_get_h(d, lb, J, Jtot, KMI, iota, p, dire, Q1, Q2, red, bounded=False):
 
     if p == "L1" and dire == "==":
         h = [-d] + [-ll for ll in lb] + [1] + [1] + [0] * (Jtot + KMI - red)
@@ -250,10 +237,13 @@ def ECOS_get_h(d, lb, J, Jtot, KMI, iota, p, dire, Q1, Q2, red):
     elif p == "no norm":
         h = [-d] + [1] + [1] + [0] * (Jtot + KMI - red)
 
+    if bounded:
+        h = [-v for v in lb] + h
     return numpy.array(h, dtype=numpy.float32)
 
 
 def w_constr_prep(cons, names, A, Z, V, J, KM):
+    cons = None if cons is None else cons.copy()
     # Default method to estimate weights as in Abadie et al. (2010)
     if cons is None:
         cons = {'lb': 0,
@@ -287,7 +277,7 @@ def w_constr_prep(cons, names, A, Z, V, J, KM):
                 'Q': cons['Q'],
                 'name': 'lasso'}
 
-    elif cons['name'] == 'ridge':
+    elif cons['name'] in ('ridge', 'L1-L2'):
 
         features = A.index.get_level_values(0).unique().tolist()
         Qfeat = []
@@ -306,51 +296,16 @@ def w_constr_prep(cons, names, A, Z, V, J, KM):
 
         if len(Qfeat) == 0:
             Qest, lambd = shrinkage_EST("ridge", A, Z, V, J, KM)
-
-        Qest = max(numpy.nanmin(Qfeat), .5)
-
-        if 'Q' not in names:
-            cons['Q'] = Qest
-
-        cons = {'lb': -numpy.inf,
-                'p': 'L2',
-                'dir': '<=',
-                'Q': cons['Q'],
-                'name': 'ridge',
-                'lambda': lambd}
-
-    elif cons['name'] == 'L1-L2':
-
-        features = A.index.get_level_values(0).unique().tolist()
-        Qfeat = []
-
-        for feat in features:
-            Af = deepcopy(A.loc[(feat,), ])
-            Zf = deepcopy(Z.loc[(feat,), ])
-            Vf = deepcopy(V.iloc[V.index.get_level_values(0) == feat, V.index.get_level_values(0) == feat])
-
-            if len(Af) >= 5:
-                try:
-                    Qest, lambd = shrinkage_EST("ridge", Af, Zf, Vf, J, KM)
-                    Qfeat.append(Qest)
-                except:
-                    pass
-
-        if len(Qfeat) == 0:
-            Qest, lambd = shrinkage_EST("ridge", A, Z, V, J, KM)
             Qfeat.append(Qest)
 
         Qest = max(numpy.nanmin(Qfeat), .5)
 
-        if 'Q2' not in names:
-            cons['Q'] = Qest
-        cons = {'lb': 0,
-                'p': 'L1-L2',
-                'dir': '==/<=',
-                'Q': 1,
-                'Q2': cons['Q'],
-                'name': 'L1-L2',
-                'lambda': lambd}
+        if cons['name'] == 'ridge':
+            cons = {'lb': -numpy.inf, 'p': 'L2', 'dir': '<=', 'Q': cons.get('Q', Qest),
+                    'name': 'ridge', 'lambda': lambd}
+        else:
+            cons = {'lb': 0, 'p': 'L1-L2', 'dir': '==/<=', 'Q': 1,
+                    'Q2': cons.get('Q2', Qest), 'name': 'L1-L2', 'lambda': lambd}
 
     else:
         if not all(req in names for req in ['p', 'dir', 'Q', 'lb']):
@@ -361,7 +316,18 @@ def w_constr_prep(cons, names, A, Z, V, J, KM):
                             " p = 'L1' (L1-norm), p = 'L2' (L2-norm).")
         if cons['lb'] != 0 and cons['lb'] != -numpy.inf:
             raise Exception("In w_constr specify either lb = 0 or lb = -numpy.inf.")
+        if cons['p'] == 'no norm':
+            cons['dir'] = None
+        elif cons['dir'] != '<=' and not (cons['p'] == 'L1' and cons['dir'] == '==' and cons['lb'] == 0):
+            raise ValueError("Norm equality requires p='L1' and lb=0. Otherwise use dir='<='.")
+        if cons['p'] == 'L2' and 'lambda' not in cons:
+            ridge = w_constr_prep({'name': 'ridge', 'Q': cons['Q']}, ['name', 'Q'], A, Z, V, J, KM)
+            cons['lambda'] = ridge['lambda']
         cons['name'] = "user provided"
+    if cons['p'] != 'no norm':
+        radius = cons.get('Q2', cons['Q'])
+        if not numpy.isscalar(radius) or not numpy.isfinite(radius) or radius < 0:
+            raise ValueError("The norm bound must be finite and nonnegative.")
     return cons
 
 
@@ -374,16 +340,12 @@ def shrinkage_EST(method, A, ZZ, V, J, KM):
 
     if method == "ridge":
 
-        deltak = 0
-        wls = sm.WLS(A, Z, weights=numpy.diag(V)).fit()
-        sig = wls.scale
-        L2 = sum(wls.params**2)
-        lamb = sig * (J + KM) / L2            # rule of thumb
-        Q = sqrt(L2) / (1 + lamb)             # convert lambda into Q
-
+        # Avoid fitting a saturated WLS model that would immediately be
+        # discarded and can have zero residual degrees of freedom.
+        size = J + KM
         if len(Z) <= len(Z.columns) + 10:
-            lasso_cols = b_est(A=A, Z=Z, J=J, KM=(KM - deltak), V=V,
-                               w_constr={'name': 'lasso', 'dir': "<=", 'lb': 0, 'Q': 1, 'p': "L1"})
+            lasso_cols = b_est(A=A, Z=Z, J=J, KM=KM, V=V,
+                               w_constr={'name': 'lasso', 'dir': "<=", 'lb': -numpy.inf, 'Q': 1, 'p': "L1"})
             active_cols = abs(lasso_cols) > 1e-8
             sumac = active_cols.sum()
             active_cols = active_cols[:, 0].tolist()
@@ -393,17 +355,44 @@ def shrinkage_EST(method, A, ZZ, V, J, KM):
                 active_cols = lasso_colsdf.rank(ascending=False) <= max(len(A) - 10, 2)
                 active_cols = active_cols[0].values.tolist()
 
-            Z_sel = Z.loc[:, active_cols]
-            wls = sm.WLS(A, Z_sel, weights=numpy.diag(V)).fit()
-            sig = wls.scale
-            L2 = sum(wls.params**2)
-            lamb = sig * (len(Z_sel.columns) + KM) / L2
-            Q = sqrt(L2) / (1 + lamb)
+            Z = Z.loc[:, active_cols]
+            size = len(Z.columns) + KM
+
+        wls = sm.WLS(A, Z, weights=numpy.diag(V)).fit()
+        L2 = sum(wls.params**2)
+        lamb = wls.scale * size / L2
+        Q = sqrt(L2) / (1 + lamb)
 
     return Q, lamb
 
 
-def b_est(A, Z, J, KM, w_constr, V):
+def _solve_weights(problem, x, lasso, solver):
+    """Retry only a failed default fit. Never override an explicit solver."""
+    if solver is not None:
+        if not isinstance(solver, str) or solver.upper() not in cvxpy.installed_solvers():
+            raise ValueError("Choose a solver from cvxpy.installed_solvers().")
+        candidates = [solver.upper()]
+    else:
+        candidates = ["OSQP" if lasso else "ECOS"]
+        if "CLARABEL" in cvxpy.installed_solvers():
+            candidates.append("CLARABEL")
+
+    for i, name in enumerate(candidates):
+        try:
+            problem.solve(solver=name)
+        except cvxpy.error.SolverError as exc:
+            reason = str(exc)
+        else:
+            if problem.status == "optimal" and x.value is not None and numpy.isfinite(x.value).all():
+                return x.value
+            reason = str(problem.status)
+        if i + 1 < len(candidates):
+            warnings.warn(f"{name} point fit failed ({reason}). Retrying with {candidates[i+1]}.",
+                          UserWarning, stacklevel=3)
+    raise ValueError(f"{name} point fit failed ({reason}). Check scaling, constraints and solver support.")
+
+
+def b_est(A, Z, J, KM, w_constr, V, solver=None):
 
     lb = w_constr['lb']
     dire = w_constr['dir']
@@ -417,48 +406,23 @@ def b_est(A, Z, J, KM, w_constr, V):
 
     objective = cvxpy.Minimize(cvxpy.quad_form(Aarr - Zarr @ x, V))
 
-    if p == "no norm":
-        constraints = []
-
-    elif p == "L1":
+    constraints = [x[:J] >= lb] if numpy.isfinite(lb) else []
+    if p == "L1":
         if dire == "==":
-            constraints = [cvxpy.sum(x[0:J]) == w_constr['Q'], x[0:J] >= lb]
-        elif dire == "<=":
-            # constraints = [cvxpy.norm1(x[0:J]) <= w_constr['Q'], x[0:J] >= lb]
-            constraints = [cvxpy.norm1(x[0:J]) <= w_constr['Q']]
-
+            constraints.append(cvxpy.sum(x[:J]) == w_constr['Q'])
+        else:
+            constraints.append(cvxpy.norm1(x[:J]) <= w_constr['Q'])
     elif p == "L2":
-        if dire == "==":
-            constraints = [cvxpy.sum_squares(x[0:J]) == cvxpy.power(w_constr['Q'], 2)]
-        elif dire == "<=":
-            constraints = [cvxpy.sum_squares(x[0:J]) <= cvxpy.power(w_constr['Q'], 2)]
-
+        constraints.append(cvxpy.sum_squares(x[:J]) <= w_constr['Q'] ** 2)
     elif p == "L1-L2":
-        constraints = [cvxpy.sum(x[0:J]) == w_constr['Q'], x[0:J] >= lb,
-                       cvxpy.sum_squares(x[0:J]) <= cvxpy.power(w_constr['Q2'], 2)]
+        constraints.extend([cvxpy.sum(x[:J]) == w_constr['Q'],
+                            cvxpy.sum_squares(x[:J]) <= w_constr['Q2'] ** 2])
 
     prob = cvxpy.Problem(objective, constraints)
-
-    if w_constr['name'] == 'lasso' or (p == "L1" and dire == "<="):
-        prob.solve(solver=cvxpy.OSQP)
-
-    else:
-        prob.solve(solver=cvxpy.ECOS)
-
-    b = x.value
-    alert = prob.status != 'optimal'
-
-    if alert is True:
-        raise Exception("Estimation algorithm not converged! The algorithm returned the value: " +
-                        str(prob.status) + ". To check to what errors it corresponds" +
-                        "go to 'https://www.cvxpy.org/tutorial/intro/index.html'. " +
-                        "Typically, this occurs because the problem is badly-scaled." +
-                        "If so, scaling the data fixes the issue.")
-
-    return b
+    return _solve_weights(prob, x, p == "L1" and dire == "<=", solver)
 
 
-def b_est_multi(A, Z, J, KM, iota, w_constr, V):
+def b_est_multi(A, Z, J, KM, iota, w_constr, V, solver=None):
 
     lb = w_constr[0]['lb']
     dire = w_constr[0]['dir']
@@ -497,10 +461,7 @@ def b_est_multi(A, Z, J, KM, iota, w_constr, V):
                 constraints.append(cvxpy.norm1(x[j_lb:j_ub]) <= QQ[i])
 
         elif p == "L2":
-            if dire == "==":
-                constraints.append(cvxpy.sum_squares(x[j_lb:j_ub]) == cvxpy.power(QQ[i], 2))
-            elif dire == "<=":
-                constraints.append(cvxpy.sum_squares(x[j_lb:j_ub]) <= cvxpy.power(QQ[i], 2))
+            constraints.append(cvxpy.sum_squares(x[j_lb:j_ub]) <= QQ[i] ** 2)
 
         elif p == "L1-L2":
             constraints.append(cvxpy.sum(x[j_lb:j_ub]) == QQ[i])
@@ -509,20 +470,7 @@ def b_est_multi(A, Z, J, KM, iota, w_constr, V):
         j_lb = j_ub
 
     prob = cvxpy.Problem(objective, constraints)
-    if w_constr[0]['name'] == 'lasso' or (p == "L1" and dire == "<="):
-        prob.solve(solver=cvxpy.OSQP)
-    else:
-        prob.solve(solver=cvxpy.ECOS)
-
-    b = x.value
-    alert = prob.status != 'optimal'
-
-    if alert is True:
-        raise Exception("Estimation algorithm not converged! The algorithm returned the value: " +
-                        str(prob.status) + ". To check to what errors it corresponds" +
-                        "go to 'https://www.cvxpy.org/tutorial/intro/index.html'.")
-
-    return b
+    return _solve_weights(prob, x, p == "L1" and dire == "<=", solver)
 
 
 def V_prep(type, B, T0_features, iota):
@@ -605,16 +553,11 @@ def u_des_prep(B, C, u_order, u_lags, coig_data, T0_tot, M, constant, index,
         if not isinstance(u_design, (pandas.DataFrame, numpy.ndarray)):
             raise Exception("The object u_design should be a dataframe or a matrix!")
 
-        if isinstance(u_design, numpy.ndarray):
-            u_design = pandas.DataFrame(u_design,
-                                        index=res.index,
-                                        columns=res.columns)
-
-        if len(u_design) != len(res):
-            raise Exception("The object u_design has " + len(u_design) + " rows when " +
-                            len(res) + " where expected!")
-
-        u_des_0 = u_design
+        if u_design.ndim != 2 or len(u_design) != len(res):
+            raise ValueError(f"u_design must be a matrix with {len(res)} rows.")
+        prefix = str(B.columns[0]).split("_", 1)[0]
+        u_des_0 = pandas.DataFrame(numpy.asarray(u_design), index=res.index,
+                                    columns=[f"{prefix}_u_{j}" for j in range(u_design.shape[1])])
 
     return u_des_0
 
@@ -703,15 +646,12 @@ def e_des_prep(B, C, P, e_order, e_lags, res, sc_pred, Y_donors, out_feat, J, in
             P_lags = pandas.DataFrame(None, index=P.index)
 
             B_diff = B - B.groupby('feature').shift(1)
-            aux = B.iloc[B.index.get_level_values('feature') == outcome_var]
-            if coig_data is False:
-                df1 = aux.iloc[(len(aux) - e_lags):len(aux)]
-                df2 = P.iloc[:, 0:J]
-                P_aug = pandas.concat([df1, df2], axis=0)
-            else:
-                df1 = aux.iloc[(len(aux) - e_lags - 1):len(aux)]
-                df2 = P.iloc[:, 0:J]
-                P_aug = pandas.concat([df1, df2], axis=0)
+            # Match the post-treatment time index before joining the lag history.
+            history = B.xs(outcome_var, level="feature")
+            n_history = e_lags + int(coig_data)
+            if n_history > len(history):
+                raise ValueError("Insufficient pre-treatment history for e_lags.")
+            P_aug = pandas.concat([history.tail(n_history), P.iloc[:, :J]], axis=0)
 
             P_aug_diff = P_aug - P_aug.shift(1)
 
@@ -720,7 +660,7 @@ def e_des_prep(B, C, P, e_order, e_lags, res, sc_pred, Y_donors, out_feat, J, in
                     B_lags = pandas.concat([B_lags,
                                            B.loc[:, index_w].groupby('feature').shift(ll)], axis=1)
                     P_lags = pandas.concat([P_lags,
-                                           P_aug.iloc[e_lags:, ].loc[:, index_w].shift(ll)], axis=1)
+                                           P_aug.shift(ll).iloc[e_lags:, ].loc[:, index_w]], axis=1)
                 else:
                     B_lags = pandas.concat([B_lags,
                                            B_diff.loc[:, index_w].groupby('feature').shift(ll)], axis=1)
@@ -732,45 +672,41 @@ def e_des_prep(B, C, P, e_order, e_lags, res, sc_pred, Y_donors, out_feat, J, in
 
         e_des_0 = e_des_0.loc[(outcome_var,), ]
 
-        if e_design is not None:
-            if not isinstance(e_design, (pandas.DataFrame, numpy.ndarray)):
-                raise Exception("The object e_design should be a dataframe or a matrix!")
-
-            if isinstance(e_design, numpy.ndarray):
-                e_design = pandas.DataFrame(e_design,
-                                            index=res.index,
-                                            columns=res.columns)
-
-            if len(e_design) != len(e_res):
-                raise Exception("The object e_design has " + len(e_design) + " rows when " +
-                                len(e_res) + " where expected!")
-
-            e_des_0 = e_design
+    if e_design is not None:
+        shape = (len(e_res), e_des_1.shape[1])
+        if not isinstance(e_design, (pandas.DataFrame, numpy.ndarray)) or e_design.shape != shape:
+            raise ValueError(f"e_design must have {shape[0]} rows and {shape[1]} columns "
+                             "matching the post-treatment predictors.")
+        e_des_0 = pandas.DataFrame(numpy.asarray(e_design), index=e_res.index,
+                                   columns=e_des_1.columns)
 
     return e_res, e_des_0, e_des_1
 
 
-def createPoly(u_order, e_order, index_w, u_des_0_na, e_des_0_na, e_des_1, out_feat):
+def createPoly(u_order, e_order, index_w, u_des_0_na, e_des_0_na, e_des_1, out_feat, tr):
     if u_order > 1:
         poly = PolynomialFeatures(u_order, include_bias=False)     # create pipeline
-        act_B = len(index_w)                   # count active B columns in u_des_0
+        act_B = int(numpy.sum(index_w))                   # count active B columns in u_des_0
         B_poly = poly.fit_transform(u_des_0_na.iloc[:, :act_B])  # evaluate poly with interactions
         B_poly = pandas.DataFrame(B_poly, index=u_des_0_na.index)
+        B_poly.columns = [f"{tr}_poly_{j}" for j in range(B_poly.shape[1])]
         u_des_0_na = pandas.concat([B_poly, u_des_0_na.iloc[:, act_B:]], axis=1)
 
     if e_order > 1 and out_feat is True:
         poly = PolynomialFeatures(e_order, include_bias=False)     # create pipeline
 
         # Model e
-        act_B = len(index_w)                   # count active B columns in e_des_0
+        act_B = int(numpy.sum(index_w))                   # count active B columns in e_des_0
         B_poly = poly.fit_transform(e_des_0_na.iloc[:, 0:act_B])  # evaluate poly with interactions
         B_poly = pandas.DataFrame(B_poly, index=e_des_0_na.index)
+        B_poly.columns = [f"{tr}_poly_{j}" for j in range(B_poly.shape[1])]
         e_des_0_na = pandas.concat([B_poly, e_des_0_na.iloc[:, act_B:]], axis=1)
 
         # Predictors for e
-        act_P = len(index_w)                   # count active B columns in e_des_1
+        act_P = int(numpy.sum(index_w))                   # count active B columns in e_des_1
         P_poly = poly.fit_transform(e_des_1.iloc[:, 0:act_P])  # evaluate poly with interactions
         P_poly = pandas.DataFrame(P_poly, index=e_des_1.index)
+        P_poly.columns = B_poly.columns
         e_des_1 = pandas.concat([P_poly, e_des_1.iloc[:, act_P:]], axis=1)
 
     return u_des_0_na, e_des_0_na, e_des_1
@@ -848,21 +784,41 @@ def u_sigma_est(u_mean, u_sigma, res, Z, V, index, TT, df):
     return Sigma, Omega
 
 
+def _quantile_predict(model, xpreds, q):
+    """Preserve a converged statsmodels fit, retry a stopped fit as a sparse LP."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", IterationLimitWarning)
+            warnings.simplefilter("error", ConvergenceWarning)
+            fit = model.fit(q=q)
+        prediction = fit.predict(exog=xpreds)
+        if numpy.isfinite(prediction).all():
+            return prediction
+        reason = "nonfinite predictions"
+    except (IterationLimitWarning, ConvergenceWarning, numpy.linalg.LinAlgError) as exc:
+        reason = str(exc)
+
+    warnings.warn(f"Quantile regression at q={q:g} failed ({reason}). Retrying with HiGHS.",
+                  UserWarning, stacklevel=3)
+    # y = X beta + u - v. Only the two residual parts are nonnegative.
+    n, k = model.exog.shape
+    eye = sparse.eye(n, format="csc")
+    result = linprog(numpy.r_[numpy.zeros(k), numpy.full(n, q), numpy.full(n, 1 - q)],
+                     A_eq=sparse.hstack((model.exog, eye, -eye), format="csc"),
+                     b_eq=model.endog, bounds=[(None, None)] * k + [(0, None)] * (2 * n),
+                     method="highs")
+    if not result.success or not numpy.isfinite(result.x[:k]).all():
+        raise ValueError(f"HiGHS quantile regression failed at q={q:g}: {result.message}")
+    return xpreds @ result.x[:k]
+
+
 def cond_pred(y, x, xpreds, method, tau=None):
-
     if method == 'lm':
-        pred = xpreds.dot(sm.OLS(y, x, missing='drop').fit().params)
-
-    elif method == 'qreg':
+        return xpreds.dot(sm.OLS(y, x, missing='drop').fit().params)
+    if method == 'qreg':
         qr = sm.QuantReg(endog=y, exog=x)
-        pred = numpy.empty(shape=(len(xpreds), 2), dtype='object')
-        try:
-            pred[:, 0] = qr.fit(q=tau[0]).predict(exog=xpreds)
-            pred[:, 1] = qr.fit(q=tau[1]).predict(exog=xpreds)
-        except ValueError:
-            raise Exception("The design matrix used to model e is not of full-rank! Consider" +
-                            "reducing either e_lags or e_order!")
-    return pred
+        return numpy.column_stack([_quantile_predict(qr, xpreds, q) for q in tau])
+    raise ValueError("method must be 'lm' or 'qreg'.")
 
 
 def scpi_in(sims, beta, Sigma_root, Q, P, J, KM, iota, w_lb_est,
@@ -885,7 +841,8 @@ def scpi_in(sims, beta, Sigma_root, Q, P, J, KM, iota, w_lb_est,
     scale, Qreg = matRegularize(Q)
     dimred = numpy.shape(Q)[0] - numpy.shape(Qreg)[0]
 
-    dataEcos['dims'] = ECOS_get_dims(Jtot, Jval, KMI, p, dire, iota, dimred)
+    dataEcos['dims'] = ECOS_get_dims(Jtot, Jval, KMI, p, dire, iota, dimred,
+                                         numpy.isfinite(lb[0]) and (dire == '<=' or p == 'no norm'))
     dataEcos['A'] = ECOS_get_A(Jval, Jtot, KMI, iota, p, dire, ns)
     dataEcos['b'] = ECOS_get_b(Qval, p, dire)
     sims_res = []
@@ -895,53 +852,27 @@ def scpi_in(sims, beta, Sigma_root, Q, P, J, KM, iota, w_lb_est,
     c_lb = [ECOS_get_c(-pt, ns) if w_lb_est is True else None for pt in P_rows]
     c_ub = [ECOS_get_c(pt, ns) if w_ub_est is True else None for pt in P_rows]
 
-    if cores == 1:
-        zeta_draws = numpy.random.normal(loc=0, scale=1, size=(sims, len(beta)))
-        for i in range(sims):
-            rem = (i + 1) % iters
-            perc = printIter(i, rem, perc, pass_stata, verbose, sims)
+    # Draw once in the caller. Each worker has its own mutable ECOS inputs.
+    zeta_draws = numpy.random.normal(loc=0, scale=1, size=(sims, len(beta)))
 
-            res = scpi_in_simul(i, dataEcos, ns, beta, beta_q, beta_q_beta, Sigma_root, Qreg, scale, dimred,
-                                P_rows, c_lb, c_ub, Jval, Jtot, KMval, KMI, iota,
-                                w_lb_est, w_ub_est, p, p_int, Qval, Q2val, dire, lb, zeta_draws[i, :])
-            sims_res.append(res)
-
-        vsig = numpy.array(sims_res)
+    def simulate(i):
+        return scpi_in_simul(i, dataEcos.copy(), ns, beta, beta_q, beta_q_beta, Sigma_root,
+                             Qreg, scale, dimred, P_rows, c_lb, c_ub, Jval, Jtot, KMval, KMI,
+                             iota, w_lb_est, w_ub_est, p, p_int, Qval, Q2val, dire, lb, zeta_draws[i])
 
     if cores > 1:
-        if verbose:
-            print("Starting parallelization with " + str(cores) + " cores...")
-        from dask import compute, delayed, config
-        from dask.distributed import Client
-
-        config.set(scheduler='multiprocessing')
-        client = Client(n_workers=cores)
-        for i in range(sims):
-            res = delayed(scpi_in_simul)(i, dataEcos, ns, beta, beta_q, beta_q_beta, Sigma_root, Qreg, scale, dimred,
-                                         P_rows, c_lb, c_ub, Jval, Jtot, KMval, KMI, iota, w_lb_est,
-                                         w_ub_est, p, p_int, Qval, Q2val, dire, lb)
-            sims_res.append(res)
-
-        vs = compute(sims_res)
-        vsig = numpy.array(vs[0])
-
-        client.close()
-
-        try:
-            shutil.rmtree("dask-worker-space")
-        except:
-            pass
-
-        if verbose:
-            print("")
-            print("Closing working clusters...")
-
-    return vsig
+        # A local pool also works in embedded Python without a scheduler or worker files.
+        with ThreadPoolExecutor(max_workers=min(cores, sims)) as pool:
+            return numpy.asarray(list(pool.map(simulate, range(sims))))
+    for i in range(sims):
+        perc = printIter(i, (i + 1) % iters, perc, pass_stata, verbose, sims)
+        sims_res.append(simulate(i))
+    return numpy.asarray(sims_res)
 
 
 def scpi_in_diag(sims, beta, Q, P, J, KM, iota, w_lb_est,
                  w_ub_est, p, p_int, QQ, QQ2, dire, lb, pass_stata,
-                 verbose, tr_units, zeta, sc_effect):
+                 verbose, tr_units, zeta, sc_effect, joint_legacy=False):
 
     # prepare dictionaries
     Jdict = deepcopy(J)
@@ -993,7 +924,8 @@ def scpi_in_diag(sims, beta, Q, P, J, KM, iota, w_lb_est,
         scale, Qreg = matRegularize(Q)
         dimred = numpy.shape(Q)[0] - numpy.shape(Qreg)[0]
 
-        dataEcos['dims'] = ECOS_get_dims(Jtot, Jval, KMI, p, dire, iota, dimred)
+        dataEcos['dims'] = ECOS_get_dims(Jtot, Jval, KMI, p, dire, iota, dimred,
+                                         numpy.isfinite(lb[0]) and (dire == '<=' or p == 'no norm'))
         dataEcos['A'] = ECOS_get_A(Jval, Jtot, KMI, iota, p, dire, ns)
         dataEcos['b'] = ECOS_get_b(Qval, p, dire)
         beta_q = beta.T.dot(Q)
@@ -1031,8 +963,13 @@ def scpi_in_diag(sims, beta, Q, P, J, KM, iota, w_lb_est,
                 vsig_lb = numpy.concatenate((vsig_lb, vsig_lb_tr), axis=1)
                 vsig_ub = numpy.concatenate((vsig_ub, vsig_ub_tr), axis=1)
             else:
-                vsig_lb = numpy.add(numpy.nan_to_num(vsig_lb, nan=0), numpy.nan_to_num(vsig_lb_tr, nan=0) / Ieff)
-                vsig_ub = numpy.add(numpy.nan_to_num(vsig_ub, nan=0), numpy.nan_to_num(vsig_ub_tr, nan=0) / Ieff)
+                if joint_legacy:
+                    vsig_lb = numpy.nan_to_num(vsig_lb) + numpy.nan_to_num(vsig_lb_tr) / Ieff
+                    vsig_ub = numpy.nan_to_num(vsig_ub) + numpy.nan_to_num(vsig_ub_tr) / Ieff
+                else:
+                    # A missing contribution invalidates the draw for this horizon.
+                    vsig_lb += vsig_lb_tr / Ieff
+                    vsig_ub += vsig_ub_tr / Ieff
 
     vsig = numpy.concatenate((vsig_lb, vsig_ub), axis=1)
 
@@ -1050,8 +987,9 @@ def scpi_in_simul(i, dataEcos, ns, beta, beta_q, beta_q_beta, Sigma_root, Qreg, 
     a = -2 * G - 2 * beta_q
     d = 2 * G.dot(beta) + beta_q_beta
 
-    dataEcos['G'] = ECOS_get_G(Jtot, KMI, J, iota, a, Qreg, p, dire, ns, dimred, scale)
-    dataEcos['h'] = ECOS_get_h(d, lb, J, Jtot, KMI, iota, p, dire, QQ, QQ2, dimred)
+    bounded = numpy.isfinite(lb[0]) and (dire == '<=' or p == 'no norm')
+    dataEcos['G'] = ECOS_get_G(Jtot, KMI, J, iota, a, Qreg, p, dire, ns, dimred, scale, bounded)
+    dataEcos['h'] = ECOS_get_h(d, lb, J, Jtot, KMI, iota, p, dire, QQ, QQ2, dimred, bounded)
 
     res_ub = []
     res_lb = []
@@ -1121,8 +1059,9 @@ def scpi_in_simul_diag(i, dataEcos, ns, beta, Q, Qreg, scale, dimred,
     a = -2 * G - 2 * beta_q
     d = 2 * G.dot(beta) + beta_q_beta
 
-    dataEcos['G'] = ECOS_get_G(Jtot, KMI, J, iota, a, Qreg, p, dire, ns, dimred, scale)
-    dataEcos['h'] = ECOS_get_h(d, lb, J, Jtot, KMI, iota, p, dire, QQ, QQ2, dimred)
+    bounded = numpy.isfinite(lb[0]) and (dire == '<=' or p == 'no norm')
+    dataEcos['G'] = ECOS_get_G(Jtot, KMI, J, iota, a, Qreg, p, dire, ns, dimred, scale, bounded)
+    dataEcos['h'] = ECOS_get_h(d, lb, J, Jtot, KMI, iota, p, dire, QQ, QQ2, dimred, bounded)
 
     res_ub = []
     res_lb = []
@@ -1222,7 +1161,7 @@ def scpi_out(y, x, preds, e_method, alpha, e_lb_est, e_ub_est, effect, out_feat)
             ub = e_mean + eps
 
             e_1 = e_mean
-            e_2 = e_sig2
+            e_2 = numpy.asarray(e_sig, dtype=float)**2
 
             lb = lb.reshape(len(lb), 1)
             ub = ub.reshape(len(ub), 1)
@@ -1267,7 +1206,7 @@ def scpi_out(y, x, preds, e_method, alpha, e_lb_est, e_ub_est, effect, out_feat)
             ub = ub.reshape(len(ub), 1)
 
             e_1 = e_mean
-            e_2 = e_sig**2
+            e_2 = numpy.asarray(e_sig, dtype=float)**2
 
         elif e_method == 'qreg':
             e_pred = cond_pred(y=y, x=x, xpreds=preds,
@@ -1306,51 +1245,70 @@ def scpi_out(y, x, preds, e_method, alpha, e_lb_est, e_ub_est, effect, out_feat)
 
 def simultaneousPredGet(vsig, T1, T1_tot, iota, u_alpha, e_alpha, e_res_na, e_des_0_na,
                         e_des_1, w_lb_est, w_ub_est, w_bounds, w_name, effect, out_feat,
-                        e_lb=None, e_ub=None, e_1=None):
+                        e_lb=None, e_ub=None, e_1=None, e_2=None, e_bounds=None,
+                        joint_legacy=False, losses=None, eligible=None):
+    """Combine within-draw extrema and a simultaneous sub-Gaussian band."""
+    if len(T1) != iota or sum(T1) != T1_tot or min(T1) < 1:
+        raise ValueError("The simultaneous groups must partition the post-treatment predictions.")
+    supplied = [e_bounds is not None and numpy.isfinite(e_bounds[:, k]).all() for k in range(2)]
+    if not all(supplied):
+        if e_lb is None or e_ub is None or e_1 is None:
+            e_lb, e_ub, e_1, e_2 = scpi_out(y=e_res_na, x=e_des_0_na, preds=e_des_1,
+                                            e_method="gaussian", alpha=e_alpha / 2,
+                                            e_lb_est=True, e_ub_est=True, effect=effect, out_feat=out_feat)
+        center = numpy.asarray(e_1, dtype=float).ravel()
+        lo, hi = numpy.ravel(e_lb), numpy.ravel(e_ub)
+        if e_2 is None:
+            # Callers supplying symmetric Gaussian bounds may omit the variance.
+            sd = (hi - lo) / (2 * numpy.sqrt(2 * numpy.log(2 / e_alpha)))
+        else:
+            sd = numpy.sqrt(numpy.asarray(e_2, dtype=float).ravel())
 
-    if w_lb_est is True or w_ub_est is True:
-        vsigLB = vsig[:, :T1_tot]
-        vsigUB = vsig[:, T1_tot:]
-
-    if e_lb is None or e_ub is None or e_1 is None:
-        e_lb, e_ub, e_1, e_2 = scpi_out(y=e_res_na, x=e_des_0_na, preds=e_des_1,
-                                        e_method="gaussian", alpha=e_alpha / 2,
-                                        e_lb_est=True, e_ub_est=True, effect=effect, out_feat=out_feat)
-
-    jmin = 0
-    w_lb_joint = []
-    w_ub_joint = []
-    for i in range(iota):
-        jmax = T1[i] + jmin
-
-        if w_lb_est is True:
-            lb_joint = numpy.nanquantile(numpy.nanmin(vsigLB[:, jmin:jmax], axis=1), q=(u_alpha / 2), axis=0)
-            w_lb_joint = w_lb_joint + [lb_joint] * T1[i]
-
-        if w_ub_est is True:
-            ub_joint = numpy.nanquantile(numpy.nanmax(vsigUB[:, jmin:jmax], axis=1), q=(1 - u_alpha / 2), axis=0)
-            w_ub_joint = w_ub_joint + [ub_joint] * T1[i]
-        jmin = jmax
-
-    eps = 1
-    if len(e_1) > 1:
-        eps = []
-        for i in range(iota):
-            eps = eps + [sqrt(log(T1[i] + 1))] * T1[i]
-
-    e_lb_joint = numpy.multiply(numpy.array(e_lb[0].values), numpy.array(eps))
-    e_ub_joint = numpy.multiply(numpy.array(e_ub[0].values), numpy.array(eps))
-
-    if w_lb_est is False:
-        w_lb_joint = w_bounds[:, 0]
-
-    if w_ub_est is False:
-        w_ub_joint = w_bounds[:, 1]
-
-    MU = e_ub_joint + w_ub_joint
-    ML = e_lb_joint + w_lb_joint
-
-    return pandas.DataFrame(ML), pandas.DataFrame(MU)
+    joint = numpy.full((T1_tot, 2), numpy.nan)
+    if eligible is None:
+        eligible = numpy.ones(T1_tot, dtype=bool)
+    start = 0
+    for group, total in enumerate(T1):
+        rows = numpy.flatnonzero(eligible[start:start + total]) + start
+        start += total
+        size = len(rows)
+        if not size:
+            if losses is not None:
+                losses[:, group] = numpy.nan
+            continue
+        if not all(supplied) and not joint_legacy:
+            # JSS section 4.4. Use one scale for this family, preserving each conditional mean.
+            radius = numpy.max(sd[rows]) * numpy.sqrt(2 * numpy.log(2 * size / e_alpha))
+        for k, estimate in enumerate((w_lb_est, w_ub_est)):
+            if estimate:
+                block = vsig[:, rows + k * T1_tot]
+                good = numpy.isfinite(block).all(axis=1)
+                if losses is not None:
+                    losses[k, group] = 100 * (1 - good.mean())
+                level = u_alpha / 2 if k == 0 else 1 - u_alpha / 2
+                if joint_legacy:
+                    extreme = numpy.nanmin if k == 0 else numpy.nanmax
+                    w = numpy.nanquantile(extreme(block, axis=0), level)
+                else:
+                    if not good.all():
+                        side = "upper" if k else "lower"
+                        detail = " No complete draws. Bound unavailable." if not good.any() else ""
+                        warnings.warn(f"Joint group {group+1}, {side} side lost "
+                                      f"{(~good).sum()} of {len(good)} draws.{detail}",
+                                      UserWarning, stacklevel=2)
+                    extreme = numpy.min if k == 0 else numpy.max
+                    w = numpy.quantile(extreme(block[good], axis=1), level) if good.any() else numpy.nan
+            else:
+                w = w_bounds[rows, k]
+            if supplied[k]:
+                e = e_bounds[rows, k]
+            elif joint_legacy:
+                factor = sqrt(log(size + 1)) if len(center) > 1 else 1
+                e = (lo if k == 0 else hi)[rows] * factor
+            else:
+                e = center[rows] + (-radius if k == 0 else radius)
+            joint[rows, k] = w + e
+    return pandas.DataFrame(joint[:, 0]), pandas.DataFrame(joint[:, 1])
 
 
 def regularize_w(rho, rho_max, res, B, T0_tot, J, KM, d0):
@@ -1441,7 +1399,7 @@ def local_geom(w_constr, rho, rho_max, res, B, T0_tot, J, KM, w, verbose):
         Q_star = float(numpy.asarray(w_star).sum())
 
     elif (w_constr['name'] == "lasso") | ((w_constr['p'] == "L1") & (w_constr['dir'] == "<=")):
-        l1 = float(numpy.sum(abs(w)))
+        l1 = float(numpy.abs(w.to_numpy()).sum())
         if (l1 >= Q - rho * sqrt(J)) & (l1 <= Q):
             Q_star = l1
         else:
@@ -1455,7 +1413,7 @@ def local_geom(w_constr, rho, rho_max, res, B, T0_tot, J, KM, w, verbose):
         w_star.loc[index_w, ] = 0
 
     elif (w_constr['name'] == "ridge") or (w_constr['p'] == "L2"):
-        l2 = float(sqrt(numpy.sum(w**2)))
+        l2 = sqrt(numpy.square(w.to_numpy()).sum())
         if (l2 >= Q - rho) & (l2 <= Q):
             Q_star = l2
         else:
@@ -1473,7 +1431,7 @@ def local_geom(w_constr, rho, rho_max, res, B, T0_tot, J, KM, w, verbose):
         w_star.loc[index_w, ] = 0
         Q_star = float(numpy.asarray(w_star).sum())
 
-        l2 = float(sqrt(numpy.sum(w**2)))
+        l2 = sqrt(numpy.square(w.to_numpy()).sum())
 
         if (l2 >= Q - rho) & (l2 <= Q):
             Q2_star = l2
@@ -1561,15 +1519,13 @@ def CIrename(ci, citype):
     return CI
 
 
-def detectConstant(x, tr, scale_x=1):
-    x = x * scale_x
-    n = len(x.loc[complete_cases(x), ])
-    col_keep = x.sum(axis=0) != n
-    col_keep = numpy.logical_and(col_keep, (x.sum(axis=0) != 0))
-    x = deepcopy(x.loc[:, col_keep])
-    x.insert(0, tr + "_constant", 1, allow_duplicates=True)
-    x = x / scale_x
-    return x
+def detectConstant(x, tr, scale_x=1, reference=None):
+    # Keep identical predictors in estimation and prediction, even at a single horizon.
+    train = x if reference is None else reference
+    keep = ~((train == 1).all(axis=0) | (train == 0).all(axis=0))
+    result = x.iloc[:, keep.to_numpy()].copy()
+    result.insert(0, tr + "_constant", 1 / scale_x, allow_duplicates=True)
+    return result
 
 
 def avoidCollin(mat_0, mat_1, scale_x, tr):

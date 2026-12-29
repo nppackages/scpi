@@ -1,13 +1,8 @@
 # -*- coding: utf-8 -*-
 
-# Temporary code to suppress pandas FutureWarning
 import warnings
-warnings.simplefilter(action='ignore', category=FutureWarning)
-from statsmodels.tools.sm_exceptions import IterationLimitWarning
-warnings.filterwarnings("ignore", category=IterationLimitWarning)
 
 import pandas
-pandas.options.mode.chained_assignment = None
 import numpy
 from copy import deepcopy
 import multiprocessing as mp
@@ -47,7 +42,9 @@ def scpi(data,
          e_bounds=None,
          force_joint_PI_optim=False,
          verbose=True,
-         pass_stata=False):
+         pass_stata=False,
+         joint_legacy=False,
+         solver=None):
 
     """
     Parameters
@@ -59,7 +56,9 @@ def scpi(data,
 
     w_constr : dict, default {"name": "simplex"}
         a dictionary specifying the constraint set the estimated weights of the donors must belong to.
-        w_constr can contain up to five objects:
+        For custom norm constraints, equality requires p="L1" and lb=0.
+        Use Q2 to set the L2 radius for the named L1-L2 constraint.
+        Supported entries include
         1. p, a scalar indicating the norm to be used (p should be one of "no norm", "L1", and "L2")
         2. dir, a string indicating whether the constraint on the norm is an equality ("==") or inequality ("<=")
         3. Q, a scalar defining the value of the constraint on the norm
@@ -117,8 +116,8 @@ def scpi(data,
         command automatically sets e_lags=0.
 
     e_design : numpy.array, default None
-        an array with the same number of rows of A and B and whose columns specify the design matrix
-        to be used when modeling the estimated out-of-sample residuals e.
+        One row per pre-treatment outcome residual, with columns matching the
+        post-treatment design used to model out-of-sample residuals.
 
     e_alpha : float, default 0.05
         an float specifying the confidence level for out-of-sample uncertainty, i.e. 1- e_alpha is the confidence level.
@@ -133,23 +132,39 @@ def scpi(data,
     rho_max : float, default 1
         a float indicating the maximum value attainable by the tuning parameter rho.
 
-    cores : integer, default multiprocessing.cpu_count() - 1
-        number of cores to be used by the command. The default is the number of cores available minus 1. This option is not
-        effective if the weighting matrix V is diagonal (the default) and force_joint_PI_optim is False (the default).
+    cores : integer, default 1
+        Local workers for joint optimization. With the same seed the draws are
+        independent of the number of workers. Separate fits use one worker.
 
     plot : bool, default False
         a logical specifying whether scplot should be called and a plot saved in the current working directory.
         For more options see scplot.
 
     w_bounds : numpy.array, default None
-        a T1 x 2 array with the user-provided bounds on beta. If w_bounds is provided, then
-        the quantification of in-sample uncertainty is skipped. It is possible to provide only the lower bound or the
-        upper bound by filling the other column with NAs.
+        Two columns of in-sample error bounds, lower then upper, one row per
+        prediction. Each column must be finite or entirely missing (estimated).
 
     e_bounds : numpy.array, default None
-        a T1 x 2 array with the user-provided bounds on e. If e_bounds is provided, then
-        the quantification of out-of-sample uncertainty is skipped. It is possible to provide only the lower bound or
-        the upper bound by filling the other column with NAs.
+        Out-of-sample error bounds with the same layout and rules as w_bounds.
+
+    joint_legacy : bool, default False
+        Reproduce the historical 4.0 joint intervals and single-unit plots, including
+        the former reduction across simulations. For replication only. Otherwise,
+        take extremes within each complete simulation and use a common Gaussian
+        radius max(sigma) * sqrt(2 * log(2 * L / e_alpha)) within each L-prediction group.
+        The lower and upper sides are estimated separately. Supplied w_bounds and
+        e_bounds columns apply to both pointwise and joint intervals. Users must
+        ensure their bounds are valid simultaneously when using joint intervals.
+        Unit-time effects are grouped by treated unit. Unit or time effects form
+        one group. Lost draws produce a warning. A side with no complete draws is
+        missing. Gaps in predictors or required lags retain their dates with
+        missing intervals. Joint bands cover the estimable dates only.
+        Replication mode does not undo other fixes.
+
+    solver : str, default None
+        Optional CVXPY solver for the point fit (see scest). Simulation uses ECOS.
+        Quantile regressions use statsmodels. Nonconverged fits issue a warning
+        and retry through SciPy's HiGHS linear programming solver.
 
     force_joint_PI_optim: bool, default False
         This option is here mostly for backward-compatibility. If False (the default) it solves a separate optimization problem for each
@@ -348,6 +363,12 @@ def scpi(data,
         lower and upper bounds.
 
 
+    joint_failed_sims : pandas.DataFrame
+        Percentage of incomplete simulations by side (rows) and group (columns).
+
+    joint_legacy : bool
+        Whether the historical joint-band calculation was requested.
+
     References
     ----------
     Abadie, A. (2021), "Using Synthetic Controls: Feasibility, Data Requirements, and Methodological
@@ -368,6 +389,14 @@ def scpi(data,
 
     """
 
+    if not isinstance(joint_legacy, bool):
+        raise ValueError("joint_legacy must be True or False.")
+    if e_method not in ("all", "gaussian", "ls", "qreg"):
+        raise ValueError("Choose all, gaussian, ls or qreg for e_method.")
+    if not (0 < u_alpha < 1 and 0 < e_alpha < 1):
+        raise ValueError("u_alpha and e_alpha must lie strictly between zero and one.")
+    if not isinstance(sims, (int, numpy.integer)) or isinstance(sims, bool) or sims < 1:
+        raise ValueError("sims must be a positive integer.")
     data_class = data.__class__.__name__
     data_is_scest = data_class in ['scest_output', 'scest_multi_output']
     valid_classes = ['scdata_output', 'scdata_multi_output', 'scest_output', 'scest_multi_output']
@@ -388,11 +417,11 @@ def scpi(data,
         else:
             print("Estimating Weights...")
     if data_is_scest:
-        if w_constr is not None or not isinstance(V, str) or V != "separate" or Vmat is not None:
-            warnings.warn("When data is a scest output object, w_constr, V, and Vmat are ignored because point estimates are reused.")
+        if w_constr is not None or not isinstance(V, str) or V != "separate" or Vmat is not None or solver is not None:
+            warnings.warn("When data is a scest output object, w_constr, V, Vmat and solver are ignored because point estimates are reused.")
         sc_pred = data
     else:
-        sc_pred = scest(df=data, w_constr=w_constr, V=V, Vmat=Vmat)
+        sc_pred = scest(df=data, w_constr=w_constr, V=V, Vmat=Vmat, solver=solver)
 
     ######################################
     # Retrieve processed data from scest
@@ -460,25 +489,13 @@ def scpi(data,
         if not isinstance(P, (pandas.DataFrame, numpy.ndarray)):
             raise Exception("The object P should be a dataframe or an array!")
 
-        if isinstance(P, numpy.ndarray):
-            P = pandas.DataFrame(P,
-                                 index=Y_post_fit.index,
-                                 columns=Y_post_fit.columns)
-
-        P_shape = numpy.shape(P)
-        if P_shape[0] != T1:
-            raise Exception("The object P has " + str(P_shape[0]) + " rows, when" +
-                            " instead " + str(T1) + " were expected (i.e. the number of post-intervention periods)!")
-
-        if P_shape[1] != (J + int(K.iloc[0, 0])):
-            raise Exception("The object P has " + str(P_shape[1]) + " columns, when" +
-                            " instead " + str(J + int(K.iloc[0, 0])) + " were expected (i.e. the size of the donor " +
-                            "pool plus the number of covariates used in adjustment in the outcome equation)!")
-
-        # Add zeros to avoid loading the coefficient of covs used for adj in other eqs
-        if (KM - int(K.iloc[0, 0])) > 0:
-            zeros = numpy.zeros((T1, sum(K.iloc[1:, ])))
-            P = pandas.DataFrame(numpy.c_[P, zeros])
+        values = numpy.asarray(P, dtype=float)
+        if values.shape != sc_pred.P.shape:
+            # Single-unit designs can omit adjustment columns of other features.
+            if class_type != "scpi_data" or values.shape != (len(sc_pred.P), Jtot + int(K.iloc[0, 0])):
+                raise ValueError(f"P must match the design shape {sc_pred.P.shape}.")
+            values = numpy.pad(values, ((0, 0), (0, sc_pred.P.shape[1] - values.shape[1])))
+        P = pandas.DataFrame(values, index=sc_pred.P.index, columns=sc_pred.P.columns)
 
     if not isinstance(u_sigma, str):
         raise Exception("The object u_sigma should be of type character!")
@@ -486,44 +503,23 @@ def scpi(data,
         if u_sigma not in ['HC0', 'HC1', 'HC2', 'HC3']:
             raise Exception("Supported variance estimators are 'HC0','HC1','HC2','HC3'.")
 
-    # if sims < 10:
-        # raise Exception("The number of simulations needs to be larger or equal than 10!")
+    def check_bounds(value, label):
+        if value is None:
+            return None
+        if isinstance(value, pandas.DataFrame):
+            value = value.to_numpy(dtype=float, na_value=numpy.nan)
+        if not isinstance(value, numpy.ndarray) or value.shape != (len(Y_post_fit), 2):
+            raise ValueError(f"{label} must have {len(Y_post_fit)} rows and two columns.")
+        value = numpy.asarray(value, dtype=float)
+        for col in value.T:
+            if not (numpy.isnan(col).all() or numpy.isfinite(col).all()):
+                raise ValueError(f"Each {label} column must be entirely missing or entirely finite.")
+        if numpy.any(value[:, 0] > value[:, 1]):
+            raise ValueError(f"{label} lower bounds cannot exceed upper bounds.")
+        return value
 
-    if w_bounds is not None:
-        if not isinstance(w_bounds, (pandas.DataFrame, numpy.ndarray)):
-            raise Exception("The object w_bounds should be a dataframe or an array!")
-
-        if not isinstance(w_bounds, numpy.ndarray):
-            w_bounds = numpy.array(w_bounds)
-
-        w_bounds_shape = w_bounds.shape
-        if w_bounds_shape[1] != 2:
-            raise Exception("w.bounds should be a matrix with two columns: the first column for the " +
-                            "lower bound, the second for the upper. In case you don't want to specify " +
-                            "the lower or the upper bound just fill the specific column with NAs.")
-
-        if w_bounds_shape[0] != len(Y_post_fit):
-            raise Exception("w.bounds should be a matrix with " + str(len(Y_post_fit))
-                            + " rows (i.e. the number of post-intervention periods).")
-
-    if e_bounds is not None:
-        if not isinstance(e_bounds, (pandas.DataFrame, numpy.ndarray)):
-            raise Exception("The object e_bounds should be a dataframe or an array!")
-
-        if isinstance(e_bounds, numpy.ndarray):
-            e_bounds = pandas.DataFrame(e_bounds,
-                                        index=Y_post_fit.index,
-                                        columns=Y_post_fit.columns)
-
-        e_bounds_shape = numpy.shape(e_bounds)
-        if e_bounds_shape[0] != len(Y_post_fit):
-            raise Exception("w.e_bounds should be a matrix with two columns: the first column for the " +
-                            "lower bound, the second for the upper. In case you don't want to specify " +
-                            "the lower or the upper bound just fill the specific column with NAs.")
-
-        if e_bounds_shape[1] != len(Y_post_fit):
-            raise Exception("e_bounds should be a matrix with " + str(len(Y_post_fit))
-                            + " rows (i.e. the number of post-intervention periods).")
+    w_bounds = check_bounds(w_bounds, "w_bounds")
+    e_bounds = check_bounds(e_bounds, "e_bounds")
 
     # Check rho
     if rho is not None:
@@ -535,6 +531,8 @@ def scpi(data,
 
     # Check on number of cores
     if cores is not None:
+        if not isinstance(cores, (int, numpy.integer)) or isinstance(cores, bool) or cores < 1:
+            raise ValueError("cores must be a positive integer.")
         n_cores = mp.cpu_count()
         if cores > n_cores:
             raise Exception("You selected " + str(cores) + " cores, but only " + str(n_cores) +
@@ -592,6 +590,8 @@ def scpi(data,
     res_na_dict = {}
     Z_na_dict = {}
     P_na_dict = {}
+    prediction_ok = numpy.isfinite(P.to_numpy()).all(axis=1)
+    design_ok = {}
     w_constr_aux = deepcopy(w_constr)
     col_order = Z.columns.tolist()
 
@@ -649,15 +649,17 @@ def scpi(data,
         er_na = X_na.iloc[:, [0]]
         ed0_na = X_na.iloc[:, 1:]
 
-        # Proceed cleaning missing data in the post-treatment period
-        tosel = complete_cases(P_dict[tr])
-        P_na = P_dict[tr].loc[tosel, ]
+        # Keep the time axis intact for differences and lags. Placeholders only
+        # enter row-wise calculations and never enter a reported interval.
+        P_na = P_dict[tr].fillna(0)
+        design_ok[tr] = numpy.isfinite(ed1.to_numpy()).all(axis=1)
+        ed1 = ed1.fillna(0)
 
         ############################################################
         # Augment H with powers and interactions of B (not of C!!!)
         # (PolynomialFeatures is not designed to handle nans)
         ud0_na, ed0_na, ed1 = createPoly(u_order, e_order, iw_dict[tr],
-                                         ud0_na, ed0_na, ed1, out_feat[tr])
+                                         ud0_na, ed0_na, ed1, out_feat[tr], tr)
 
         ud0_na.insert(0, "ID", tr)
         r_na.insert(0, "ID", tr)
@@ -810,7 +812,9 @@ def scpi(data,
             u_des_0_na = u_des_0_na.reorder_levels(['ID', 'feature', 'Time'])
             u_des_0_na.fillna(0, inplace=True)
 
-        u_mean = LinearRegression().fit(u_des_0_na, res_na).predict(u_des_0_na)
+        # Feature-specific blocks may share column labels. The fit is positional.
+        u_matrix = u_des_0_na.to_numpy()
+        u_mean = LinearRegression().fit(u_matrix, res_na.to_numpy()).predict(u_matrix)
         params_u = len(u_des_0_na.columns)
 
     elif u_missp is False:
@@ -874,7 +878,7 @@ def scpi(data,
 
             vsig = scpi_in_diag(sims, beta, Q, P_na, J, KM, iota, w_lb_est,
                                 w_ub_est, p, p_int, Q_star, Q2_star, dire, lb, pass_stata,
-                                verbose, tr_units, zeta, sc_effect)
+                                verbose, tr_units, zeta, sc_effect, joint_legacy)
 
     else:
 
@@ -906,7 +910,7 @@ def scpi(data,
 
     else:
         w_lb = w_bounds[:, 0]
-        fail_lb = numpy.array([0] * len(w_bounds[0]))
+        fail_lb = numpy.zeros(len(w_bounds))
         w_lb = pandas.DataFrame(w_lb,
                                 index=Y_post_fit.index,
                                 columns=Y_post_fit.columns)
@@ -919,17 +923,20 @@ def scpi(data,
         fail_ub = 100 * numpy.sum(numpy.isnan(vsig[:, len(P_na):]), axis=0) / sims
     else:
         w_ub = w_bounds[:, 1]
-        fail_ub = numpy.array([0] * len(w_bounds[1]))
+        fail_ub = numpy.zeros(len(w_bounds))
         w_ub = pandas.DataFrame(w_ub,
                                 index=Y_post_fit.index,
                                 columns=Y_post_fit.columns)
 
-    fail = numpy.c_[fail_lb, fail_ub]
     fail = numpy.array([fail_lb, fail_ub])
     failed_sims = pandas.DataFrame(fail,
                                    index=['lb', 'ub'])
 
-    if verbose and (fail.sum() > 0.1 * sims * 2 * T1_tot):
+    w_lb.iloc[~prediction_ok, :] = numpy.nan
+    w_ub.iloc[~prediction_ok, :] = numpy.nan
+    failed_sims.iloc[:, ~prediction_ok] = numpy.nan
+
+    if verbose and numpy.any(fail > 20):
         warnings.warn("For some of the simulations used to quantify in-sample uncertainty the solution of " +
                       "the optimization problem was not found! We suggest inspecting the magnitude of this issue " +
                       "by consulting the percentage of simulations that failed contained in " +
@@ -949,14 +956,8 @@ def scpi(data,
     sc_l_1 = sc_l_2 = sc_l_3 = sc_r_1 = sc_r_2 = sc_r_3 = None
     e_mean = e_var = numpy.nan
     # Auxiliary logical values to estimate bounds for e
-    e_lb_est = True
-    e_ub_est = True
-
-    if e_bounds is not None:
-        if sum(numpy.isnan(e_bounds[0])) == len(Y_post_fit):
-            e_lb_est = False
-        if sum(numpy.isnan(e_bounds[1])) == len(Y_post_fit):
-            e_ub_est = False
+    e_lb_est = e_bounds is None or bool(numpy.isnan(e_bounds[:, 0]).all())
+    e_ub_est = e_bounds is None or bool(numpy.isnan(e_bounds[:, 1]).all())
 
     # er_dict = mat2dict(e_res_na, cols=False)
     ed0_dict = mat2dict(e_des_0_na)
@@ -1011,9 +1012,11 @@ def scpi(data,
         scale_x = 1
 
     for tr in tr_units:
+        ed1_dict[tr] = detectConstant(ed1_dict[tr], tr, scale_x, ed0_dict[tr])
         ed0_dict[tr] = detectConstant(ed0_dict[tr], tr)
-        ed1_dict[tr] = detectConstant(ed1_dict[tr], tr, scale_x)
         ed0_dict[tr], ed1_dict[tr] = avoidCollin(ed0_dict[tr], ed1_dict[tr], scale_x, tr)
+        if ed1_dict[tr].shape[1] == 1:
+            design_ok[tr][:] = True
         ed0_dict[tr].insert(0, "ID", tr)
         ed0_dict[tr].set_index('ID', append=False, drop=True, inplace=True)
         ed1_dict[tr].insert(0, "ID", tr)
@@ -1032,7 +1035,14 @@ def scpi(data,
     e_des_0_na.fillna(0, inplace=True)
     e_des_1.fillna(0, inplace=True)
 
-    joint_e_lb = joint_e_ub = joint_e_1 = None
+    eligible = prediction_ok.copy()
+    if e_lb_est or e_ub_est:
+        masks = [design_ok[tr] for tr in tr_units]
+        eligible &= numpy.logical_and.reduce(masks) if sc_effect == "time" else numpy.concatenate(masks)
+    if not eligible.all():
+        warnings.warn(f"Missing predictors prevent full intervals for {(~eligible).sum()} predictions. "
+                      "Joint bands cover only estimable predictions.", UserWarning, stacklevel=2)
+    joint_e_lb = joint_e_ub = joint_e_1 = joint_e_2 = None
 
     if e_method == 'gaussian' or e_method == 'all':
         e_lb_gau, e_ub_gau, e_1, e_2 = scpi_out(y=e_res_na, x=e_des_0_na, preds=e_des_1,
@@ -1040,15 +1050,13 @@ def scpi(data,
                                                 e_lb_est=e_lb_est, e_ub_est=e_ub_est,
                                                 effect=sc_effect, out_feat=out_feat[tr])
 
-        joint_e_lb = e_lb_gau if e_lb_est is True and e_ub_est is True else None
-        joint_e_ub = e_ub_gau if e_lb_est is True and e_ub_est is True else None
-        joint_e_1 = e_1 if e_lb_est is True and e_ub_est is True else None
+        joint_e_lb, joint_e_ub, joint_e_1, joint_e_2 = e_lb_gau, e_ub_gau, e_1, e_2
 
         # Overwrite with user's input
         if e_lb_est is False:
-            e_lb_gau = e_bounds[0]
+            e_lb_gau = pandas.DataFrame(e_bounds[:, 0], index=w_lb.index)
         if e_ub_est is False:
-            e_ub_gau = e_bounds[1]
+            e_ub_gau = pandas.DataFrame(e_bounds[:, 1], index=w_ub.index)
 
         sc_l_1 = sc_l_0.iloc[:, 0] + e_lb_gau.iloc[:, 0]
         sc_r_1 = sc_r_0.iloc[:, 0] + e_ub_gau.iloc[:, 0]
@@ -1065,9 +1073,9 @@ def scpi(data,
 
         # Overwrite with user's input
         if e_lb_est is False:
-            e_lb_ls = e_bounds[0]
+            e_lb_ls = pandas.DataFrame(e_bounds[:, 0], index=w_lb.index)
         if e_ub_est is False:
-            e_ub_ls = e_bounds[1]
+            e_ub_ls = pandas.DataFrame(e_bounds[:, 1], index=w_ub.index)
 
         sc_l_2 = sc_l_0.iloc[:, 0] + e_lb_ls.iloc[:, 0]
         sc_r_2 = sc_r_0.iloc[:, 0] + e_ub_ls.iloc[:, 0]
@@ -1087,9 +1095,9 @@ def scpi(data,
                                                       effect=sc_effect, out_feat=out_feat[tr])
         # Overwrite with user's input
         if e_lb_est is False:
-            e_lb_qreg = e_bounds[0]
+            e_lb_qreg = pandas.DataFrame(e_bounds[:, 0], index=w_lb.index)
         if e_ub_est is False:
-            e_ub_qreg = e_bounds[1]
+            e_ub_qreg = pandas.DataFrame(e_bounds[:, 1], index=w_ub.index)
 
         sc_l_3 = sc_l_0.iloc[:, 0] + e_lb_qreg.iloc[:, 0]
         sc_r_3 = sc_r_0.iloc[:, 0] + e_ub_qreg.iloc[:, 0]
@@ -1098,27 +1106,17 @@ def scpi(data,
     ####################################################
     # Simultaneous Prediction Intervals (for each unit)
 
-    if sc_effect == "unit-time":  # joint within unit
-        T1val = [v for v in T1.values()]
-        ML, MU = simultaneousPredGet(vsig, T1val, len(P_na), iota, u_alpha,
-                                     e_alpha, e_res_na, e_des_0_na, e_des_1,
-                                     w_lb_est, w_ub_est, w_bounds,
-                                     w_constr_aux[tr_units[0]]['name'], sc_effect, out_feat,
-                                     joint_e_lb, joint_e_ub, joint_e_1)
-
-    elif sc_effect == "unit":  # joint across units
-        ML, MU = simultaneousPredGet(vsig, [len(P_na)], len(P_na), 1, u_alpha,
-                                     e_alpha, e_res_na, e_des_0_na, e_des_1,
-                                     w_lb_est, w_ub_est, w_bounds,
-                                     w_constr_aux[tr_units[0]]['name'], sc_effect, out_feat,
-                                     joint_e_lb, joint_e_ub, joint_e_1)
-
-    elif sc_effect == "time":  # joint within aggregate unit
-        ML, MU = simultaneousPredGet(vsig, [len(P_na)], len(P_na), 1, u_alpha,
-                                     e_alpha, e_res_na, e_des_0_na, e_des_1,
-                                     w_lb_est, w_ub_est, w_bounds,
-                                     w_constr_aux[tr_units[0]]['name'], sc_effect, out_feat,
-                                     joint_e_lb, joint_e_ub, joint_e_1)
+    # Unit-time predictions form one family per treated unit, other effects one family.
+    sizes = [len(P_na_dict[tr]) for tr in tr_units] if sc_effect == "unit-time" else [len(P_na)]
+    losses = numpy.zeros((2, len(sizes)))
+    ML, MU = simultaneousPredGet(vsig, sizes, len(P_na), len(sizes), u_alpha,
+                                 e_alpha, e_res_na, e_des_0_na, e_des_1,
+                                 w_lb_est, w_ub_est, w_bounds,
+                                 w_constr_aux[tr_units[0]]['name'], sc_effect, out_feat[tr_units[0]],
+                                 joint_e_lb, joint_e_ub, joint_e_1, joint_e_2,
+                                 e_bounds, joint_legacy, losses, eligible)
+    joint_failed_sims = pandas.DataFrame(losses, index=["lb", "ub"],
+                                         columns=tr_units if sc_effect == "unit-time" else ["aggregate"])
 
     ML.set_index(P_na.index, inplace=True, append=False)
     MU.set_index(P_na.index, inplace=True, append=False)
@@ -1145,7 +1143,7 @@ def scpi(data,
 
     if e_method == "all" or e_method == "ls":
         ls_lb = w_lb.iloc[:, 0] + e_lb_ls.iloc[:, 0]
-        ls_ub = w_ub.iloc[:, 0] + e_lb_ls.iloc[:, 0]
+        ls_ub = w_ub.iloc[:, 0] + e_ub_ls.iloc[:, 0]
         df_ls = pandas.DataFrame(numpy.c_[ls_lb, ls_ub], columns=["Lower", "Upper"], index=idx)
         df_ls = df_ls.apply(pandas.to_numeric, errors='coerce', axis=1)
     else:
@@ -1210,166 +1208,24 @@ def scpi(data,
     else:
         CI_3 = None
 
+    if not eligible.all():
+        for table in (df_subgaussian, df_ls, df_qreg, CI_1, CI_2, CI_3):
+            if table is not None:
+                table.iloc[~eligible, :] = numpy.nan
+        if isinstance(e_mean, numpy.ndarray):
+            e_mean = e_mean.copy()
+            e_var = e_var.copy()
+            e_mean[~eligible] = numpy.nan
+            e_var[~eligible] = numpy.nan
+
     u_user = u_design is not None  # True if user provided the design matrix for in-sample inference
     e_user = e_design is not None  # True if user provided the design matrix for out-of-sample inference
 
     ##################################################
-    # Plot
-
-    if plot is True:
-        if class_type == "scpi_data":
-
-            toplot = scpi_output(b=sc_pred.b,
-                                 w=sc_pred.w,
-                                 r=sc_pred.r,
-                                 Y_pre_fit=sc_pred.Y_pre_fit,
-                                 Y_post_fit=sc_pred.Y_post_fit,
-                                 A_hat=sc_pred.A_hat,
-                                 res=sc_pred.res,
-                                 V=sc_pred.V,
-                                 w_constr=sc_pred.w_constr,
-                                 w_constr_inf=w_constr_inf,
-                                 A=sc_pred.A,
-                                 B=sc_pred.B,
-                                 C=sc_pred.C,
-                                 P=P_na,
-                                 Y_pre=sc_pred.Y_pre,
-                                 Y_post=sc_pred.Y_post,
-                                 Y_donors=sc_pred.Y_donors,
-                                 J=sc_pred.J,
-                                 K=sc_pred.K,
-                                 KM=sc_pred.KM,
-                                 KMI=sc_pred.KMI,
-                                 M=sc_pred.M,
-                                 iota=1,
-                                 cointegrated_data=sc_pred.cointegrated_data,
-                                 anticipation=sc_pred.anticipation,
-                                 period_pre=sc_pred.period_pre,
-                                 period_post=sc_pred.period_post,
-                                 T0_features=sc_pred.T0_features,
-                                 T1_outcome=sc_pred.T1_outcome,
-                                 outcome_var=sc_pred.outcome_var,
-                                 features=sc_pred.features,
-                                 glob_cons=sc_pred.glob_cons,
-                                 out_in_features=sc_pred.out_in_features,
-                                 CI_in_sample=CI_0,
-                                 CI_all_gaussian=CI_1,
-                                 CI_all_ls=CI_2,
-                                 CI_all_qreg=CI_3,
-                                 bounds=bounds,
-                                 Sigma=Sigma,
-                                 u_mean=u_mean,
-                                 u_var=Omega,
-                                 e_mean=e_mean,
-                                 e_var=e_var,
-                                 u_missp=u_missp,
-                                 u_lags=u_lags,
-                                 u_order=u_order,
-                                 u_sigma=u_sigma,
-                                 u_user=u_user,
-                                 u_T=T_u,
-                                 u_params=params_u,
-                                 u_D=u_des_0_na,
-                                 e_method=e_method,
-                                 e_lags=e_lags,
-                                 e_order=e_order,
-                                 e_user=e_user,
-                                 e_T=T_e,
-                                 e_params=params_e,
-                                 e_D=e_des_0_na,
-                                 rho=rho_dict,
-                                 Q_star=Q_star,
-                                 u_alpha=u_alpha,
-                                 e_alpha=e_alpha,
-                                 sims=sims,
-                                 failed_sims=failed_sims,
-                                 plotres=None,
-                                 donors_dict=sc_pred.donors_dict,
-                                 treated_units=sc_pred.treated_units,
-                                 units_est=sc_pred.units_est,
-                                 timeConvert=sc_pred.timeConvert)
-            plotres = scplot(result=toplot)
-        else:
-            to_plot = scpi_multi_output(b=sc_pred.b,
-                                        w=sc_pred.w,
-                                        r=sc_pred.r,
-                                        Y_pre_fit=sc_pred.Y_pre_fit,
-                                        Y_post_fit=sc_pred.Y_post_fit,
-                                        Y_pre=sc_pred.Y_pre,
-                                        Y_post=sc_pred.Y_post,
-                                        Y_actual=sc_pred.Y_actual,
-                                        A_hat=sc_pred.A_hat,
-                                        res=sc_pred.res,
-                                        V=sc_pred.V,
-                                        w_constr=sc_pred.w_constr,
-                                        w_constr_inf=w_constr_inf,
-                                        A=sc_pred.A,
-                                        B=sc_pred.B,
-                                        C=sc_pred.C,
-                                        P=P_na,
-                                        Y_df=sc_pred.Y_df,
-                                        Y_donors=sc_pred.Y_donors,
-                                        J=sc_pred.J,
-                                        K=sc_pred.K,
-                                        KM=sc_pred.KM,
-                                        M=sc_pred.M,
-                                        iota=sc_pred.iota,
-                                        KMI=sc_pred.KMI,
-                                        cointegrated_data=sc_pred.cointegrated_data,
-                                        anticipation=sc_pred.anticipation,
-                                        period_pre=sc_pred.period_pre,
-                                        period_post=sc_pred.period_post,
-                                        T0_features=sc_pred.T0_features,
-                                        T1_outcome=sc_pred.T1_outcome,
-                                        outcome_var=sc_pred.outcome_var,
-                                        features=sc_pred.features,
-                                        glob_cons=sc_pred.glob_cons,
-                                        out_in_features=sc_pred.out_in_features,
-                                        CI_in_sample=CI_0,
-                                        CI_all_gaussian=CI_1,
-                                        CI_all_ls=CI_2,
-                                        CI_all_qreg=CI_3,
-                                        bounds=bounds,
-                                        Sigma=Sigma,
-                                        u_mean=u_mean,
-                                        u_var=Omega,
-                                        e_mean=e_mean,
-                                        e_var=e_var,
-                                        u_missp=u_missp,
-                                        u_lags=u_lags,
-                                        u_order=u_order,
-                                        u_sigma=u_sigma,
-                                        u_user=u_user,
-                                        u_T=T_u,
-                                        u_params=params_u,
-                                        u_D=u_des_0_na,
-                                        e_method=e_method,
-                                        e_lags=e_lags,
-                                        e_order=e_order,
-                                        e_user=e_user,
-                                        e_T=T_e,
-                                        e_params=params_e,
-                                        e_D=e_des_0_na,
-                                        rho=rho_dict,
-                                        Q_star=Q_star,
-                                        u_alpha=u_alpha,
-                                        e_alpha=e_alpha,
-                                        sims=sims,
-                                        failed_sims=failed_sims,
-                                        plotres=plotres,
-                                        effect=sc_pred.effect,
-                                        donors_dict=sc_pred.donors_dict,
-                                        treated_units=sc_pred.treated_units,
-                                        units_est=sc_pred.units_est,
-                                        timeConvert=sc_pred.timeConvert)
-
-            plotres = scplotMulti(result=to_plot)
-    else:
-        plotres = None
-
+    # Plot the returned object so all options and diagnostics are identical.
+    plotres = None
     if class_type == "scpi_data":
-
-        return scpi_output(b=sc_pred.b,
+        result = scpi_output(b=sc_pred.b,
                            w=sc_pred.w,
                            r=sc_pred.r,
                            Y_pre_fit=sc_pred.Y_pre_fit,
@@ -1439,7 +1295,7 @@ def scpi(data,
                            units_est=sc_pred.units_est,
                            timeConvert=sc_pred.timeConvert)
     else:
-        return scpi_multi_output(b=sc_pred.b,
+        result = scpi_multi_output(b=sc_pred.b,
                                  w=sc_pred.w,
                                  r=sc_pred.r,
                                  Y_pre_fit=sc_pred.Y_pre_fit,
@@ -1511,6 +1367,12 @@ def scpi(data,
                                  treated_units=sc_pred.treated_units,
                                  units_est=sc_pred.units_est,
                                  timeConvert=sc_pred.timeConvert)
+
+    result.joint_legacy = joint_legacy
+    result.joint_failed_sims = joint_failed_sims
+    if plot:
+        result.plotres = scplot(result) if class_type == "scpi_data" else scplotMulti(result)
+    return result
 
 
 # Define class
