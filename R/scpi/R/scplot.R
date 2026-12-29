@@ -27,8 +27,8 @@
 #' @param fig.format a string indicating the format in which the plot(s) should be saved.
 #' @param e.out a logical specifying whether out-of-sample uncertainty should be included in the plot(s).
 #' @param joint a logical specifying whether simultaneous prediction intervals should be included in the plot(s). It requires \code{e.out = TRUE}.
-#' @param col.treated a string specifying the color for the treated unit series. Find the full list at \url{http://sape.inf.usi.ch/quick-reference/ggplot2/colour}.
-#' @param col.synth a string specifying the color for the synthetic unit series. Find the full list at \url{http://sape.inf.usi.ch/quick-reference/ggplot2/colour}. 
+#' @param col.treated a string specifying the color for the treated unit series. Find the full list at \url{https://sape.inf.usi.ch/quick-reference/ggplot2/colour}.
+#' @param col.synth a string specifying the color for the synthetic unit series. Find the full list at \url{https://sape.inf.usi.ch/quick-reference/ggplot2/colour}.
 #' @param label.xy a character list with two elements indicating the name of the axes
 #' (eg. label.xy = list(x.lab = "Year", y.lab = "GDP growth (%)")).
 #' @param plot.range a numeric array indicating the time range of the plot(s).
@@ -336,8 +336,10 @@ scplot  <- function(result, fig.path = NULL, fig.name = NULL, fig.format = "png"
     sc.r.2.na[not.missing.ci, 1]   <- sc.r.2
     sc.l.3.na[not.missing.ci, 1]   <- sc.l.3
     sc.r.3.na[not.missing.ci, 1]   <- sc.r.3
-    sc.l.j.na[not.missing.ci, 1]   <- Y.fit.na[not.missing.ci, 1] + result$inference.results$bounds$joint[, 1]
-    sc.r.j.na[not.missing.ci, 1]   <- Y.fit.na[not.missing.ci, 1] + result$inference.results$bounds$joint[, 2]
+    center <- Y.fit.na[not.missing.ci, 1]
+    legacy <- isTRUE(result$inference.results$joint.legacy)
+    sc.l.j.na[not.missing.ci, 1] <- (if (legacy) sc.l.0 else center) + result$inference.results$bounds$joint[, 1]
+    sc.r.j.na[not.missing.ci, 1] <- (if (legacy) sc.r.0 else center) + result$inference.results$bounds$joint[, 2]
 
     # Synthetic unit data
     dat.sc <- data.frame(t        = c(period.pre, period.post),

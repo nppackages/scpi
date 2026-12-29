@@ -1,10 +1,8 @@
 # -*- coding: utf-8 -*-
 
 import warnings
-warnings.simplefilter(action='ignore', category=FutureWarning)
 
 import pandas
-pandas.options.mode.chained_assignment = None
 import numpy
 from plotnine import ggplot, aes, geom_point, geom_errorbar, geom_vline, geom_line, geom_hline, theme, theme_bw, scale_x_datetime
 from plotnine import element_blank, labs, scale_color_manual, ggtitle, facet_wrap, coord_flip, geom_ribbon
@@ -53,11 +51,11 @@ def scplotMulti(result,
 
     col_treated : str, default "black"
         a string specifying the color for the treated unit series. Find the full list at
-        http://sape.inf.usi.ch/quick-reference/ggplot2/colour.
+        https://sape.inf.usi.ch/quick-reference/ggplot2/colour.
 
     col_synth : str, default "mediumblue"
         a string specifying the color for the synthetic unit series. Find the full list at
-        http://sape.inf.usi.ch/quick-reference/ggplot2/colour.
+        https://sape.inf.usi.ch/quick-reference/ggplot2/colour.
 
     scales : str, defaul "fixed"
         should axes scales be fixed ("fixed", the default), free ("free"),
@@ -210,8 +208,8 @@ def scplotMulti(result,
 
     elif plot_type == "time":
         res_df = res_df.merge(treated_reception[['ID', 'Tdate']], on="ID")
-        Y_actual_pre = res_df[res_df['Time'] < res_df['Tdate']]
-        Y_actual_post = res_df[res_df['Time'] > res_df['Tdate']]
+        Y_actual_pre = res_df[res_df['Time'] < res_df['Tdate']].copy()
+        Y_actual_post = res_df[res_df['Time'] > res_df['Tdate']].copy()
         Y_actual_pre['Tdate'] = Y_actual_pre['Tdate'] + 1 / 2
         Y_actual_post['Tdate'] = Y_actual_post['Tdate'] + 1 / 2
         Y_actual_pre['tstd'] = Y_actual_pre['Time'] - Y_actual_pre['Tdate']
@@ -424,32 +422,32 @@ def scplotMulti(result,
         elif ptype == "treatment":
 
             toplot = toplot.merge(CIrename(result.bounds['insample'], 'bd'), on=['ID', 'Time'], how='left')
-            toplot['Lower_insample'] = toplot['Effect'] - toplot['Lower_bd']
-            toplot['Upper_insample'] = toplot['Effect'] - toplot['Upper_bd']
+            toplot['Lower_insample'] = toplot['Effect'] - toplot['Upper_bd']
+            toplot['Upper_insample'] = toplot['Effect'] - toplot['Lower_bd']
             toplot.drop(['Lower_bd', 'Upper_bd'], axis=1, inplace=True)
 
             if e_method in ["gaussian"]:
                 toplot = toplot.merge(CIrename(result.bounds['subgaussian'], 'bd'), on=['ID', 'Time'], how='left')
-                toplot['Lower_gaussian'] = toplot['Effect'] - toplot['Lower_bd']
-                toplot['Upper_gaussian'] = toplot['Effect'] - toplot['Upper_bd']
+                toplot['Lower_gaussian'] = toplot['Effect'] - toplot['Upper_bd']
+                toplot['Upper_gaussian'] = toplot['Effect'] - toplot['Lower_bd']
                 toplot.drop(['Lower_bd', 'Upper_bd'], axis=1, inplace=True)
 
             if e_method in ["ls"]:
                 toplot = toplot.merge(CIrename(result.bounds['ls'], 'bd'), on=['ID', 'Time'], how='left')
-                toplot['Lower_ls'] = toplot['Effect'] - toplot['Lower_bd']
-                toplot['Upper_ls'] = toplot['Effect'] - toplot['Upper_bd']
+                toplot['Lower_ls'] = toplot['Effect'] - toplot['Upper_bd']
+                toplot['Upper_ls'] = toplot['Effect'] - toplot['Lower_bd']
                 toplot.drop(['Lower_bd', 'Upper_bd'], axis=1, inplace=True)
 
             if e_method in ["qreg"]:
                 toplot = toplot.merge(CIrename(result.bounds['qreg'], 'bd'), on=['ID', 'Time'], how='left')
-                toplot['Lower_qreg'] = toplot['Effect'] - toplot['Lower_bd']
-                toplot['Upper_qreg'] = toplot['Effect'] - toplot['Upper_bd']
+                toplot['Lower_qreg'] = toplot['Effect'] - toplot['Upper_bd']
+                toplot['Upper_qreg'] = toplot['Effect'] - toplot['Lower_bd']
                 toplot.drop(['Lower_bd', 'Upper_bd'], axis=1, inplace=True)
 
             if joint is True:
                 toplot = toplot.merge(CIrename(result.bounds['joint'], 'bd'), on=['ID', 'Time'], how='left')
-                toplot['Lower_joint'] = toplot['Effect'] - toplot['Lower_bd']
-                toplot['Upper_joint'] = toplot['Effect'] - toplot['Upper_bd']
+                toplot['Lower_joint'] = toplot['Effect'] - toplot['Upper_bd']
+                toplot['Upper_joint'] = toplot['Effect'] - toplot['Lower_bd']
                 toplot.drop(['Lower_bd', 'Upper_bd'], axis=1, inplace=True)
 
         # In sample uncertainty

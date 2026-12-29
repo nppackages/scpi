@@ -45,9 +45,10 @@
 #' @param V.mat A conformable weighting matrix \eqn{\mathbf{V}} to be used in the minimization of the sum of squared residuals
 #' \deqn{(\mathbf{A}-\mathbf{B}\mathbf{w}-\mathbf{C}\mathbf{r})'\mathbf{V}(\mathbf{A}-\mathbf{B}\mathbf{w}-\mathbf{C}\mathbf{r}).}
 #' See the \strong{Details} section for more information on how to prepare this matrix.
-#' @param solver a string containing the name of the solver used by \code{CVXR} when computing the weights. You can check which solvers are available
-#' on your machine by running \code{CVXR::installed_solvers()}. More information on what different solvers do can be found
-#' at the following link https://cvxr.rbind.io/cvxr_examples/cvxr_using-other-solvers/. "CLARABEL" is the default in all cases.
+#' @param solver optional \code{CVXR} solver for weight estimation. With \code{NULL} the default
+#' is OSQP for named lasso fits and CLARABEL otherwise. Run \code{CVXR::installed_solvers()}
+#' for available solvers. Unconstrained least squares uses a direct fit when possible.
+#' This option does not change the ECOS solver used for simulations.
 #' @param rho a string specifying the formula used for the regularizing parameter that imposes sparsity on the estimated vector of
 #' weights. Users can provide a scalar with their own value for \code{rho}. Other options are described in the \strong{Details} section.
 #' @param rho.max a scalar indicating the maximum value attainable by the tuning parameter \code{rho}.
@@ -72,8 +73,8 @@
 #' @param e.lags a scalar that sets the number of lags of \eqn{\mathbf{B}} when predicting moments of \eqn{\mathbf{e}}.
 #' The default is \code{e.order = 1}, however if there is risk of over-fitting, the command automatically sets it
 #' to \code{e.order = 0}. See the \strong{Details} section for more information.
-#' @param e.design a matrix with the same number of rows of \eqn{\mathbf{A}} and \eqn{\mathbf{B}} and whose columns specify the design matrix
-#' to be used when modeling the estimated out-of-sample residuals \eqn{\mathbf{e}}.
+#' @param e.design optional design matrix for out-of-sample residuals. Its rows correspond to
+#' pre-treatment outcome residuals and its columns must match the post-treatment predictors.
 #' @param e.alpha a scalar specifying the confidence level for out-of-sample uncertainty, i.e. 1 - \code{e.alpha} is the confidence level.
 #' @param sims a scalar providing the number of simulations to be used in quantifying in-sample uncertainty.
 #' @param plot a logical specifying whether \code{\link{scplot}} should be called and a plot saved in the current working
@@ -81,13 +82,21 @@
 #' @param plot.name a string containing the name of the plot (the format is by default .png). For more options see \code{\link{scplot}}.
 #' @param cores number of cores to be used by the command. The default is one. When the weighting matrix \eqn{\mathbf{V}} is diagonal
 #' this option has no effect.
-#' @param w.bounds a \eqn{N_1\cdot T_1\times 2} matrix with the user-provided bounds on \eqn{\beta}. If \code{w.bounds} is provided, then
-#' the quantification of in-sample uncertainty is skipped. It is possible to provide only the lower bound or the upper bound
-#' by filling the other column with \code{NA}s.
-#' @param e.bounds a \eqn{N_1\cdot T_1\times 2} matrix with the user-provided bounds on \eqn{(\widehat{\mathbf{w}},
-#' \widehat{\mathbf{r}})^{\prime}}. If \code{e.bounds} is provided, then
-#' the quantification of out-of-sample uncertainty is skipped. It is possible to provide only the lower bound or the upper bound
-#' by filling the other column with \code{NA}s.
+#' @param w.bounds optional two-column matrix of in-sample error bounds with one row per
+#' prediction. Supply finite lower and upper columns or leave either column entirely
+#' \code{NA} to estimate that side. A supplied side is used for both pointwise and
+#' simultaneous intervals. The user must ensure it is valid for simultaneous inference.
+#' @param e.bounds optional two-column matrix of out-of-sample error bounds. The same
+#' ordering, missing-value rules and simultaneous coverage requirement as for \code{w.bounds} apply.
+#' @param joint.legacy if \code{TRUE}, use the historical 4.0 joint-band calculation
+#' and single-unit plot convention for replication. This does not undo other fixes.
+#' By default, each side uses draws complete across all predictions in its group.
+#' The Gaussian out-of-sample component keeps each conditional mean and uses the common
+#' radius \eqn{\max_j \sigma_j \sqrt{2\log(2L/\alpha)}} for \eqn{L} predictions and
+#' \eqn{\alpha} equal to \code{e.alpha}. Unit-time effects are grouped by treated unit.
+#' Unit or time effects form one group. Lost draws generate a warning. With no complete
+#' draws the affected side is \code{NA}. Missing predictors or required lags retain their dates
+#' with missing intervals. Joint bands cover only estimable dates.
 #' @param force.joint.PI.optim this option is here mostly for backward-compatibility. If FALSE (the default) it solves a separate optimization problem for each
 #' treated unit when it comes to quantify in-sample uncertainty as long as the weighting matrix \eqn{\mathbf{V}} is diagonal.
 #' If TRUE it solves a joint optimization problem for all treated units to quantify in-sample uncertainty. Both are valid approaches as
@@ -171,6 +180,8 @@
 #' \item{Q.star}{a list containing the regularized constraint on the norm.}
 #' \item{sims}{an integer indicating the number of simulations used in quantifying in-sample uncertainty.}
 #' \item{failed.sims}{a matrix containing the percentage of failed simulations per post-treatment period to estimate lower and upper bounds.}
+#' \item{joint.failed.sims}{percentages of incomplete simulations by side (rows) and simultaneous group (columns).}
+#' \item{joint.legacy}{whether the historical joint-band calculation was requested.}
 #'
 #'
 #' @details
@@ -304,7 +315,7 @@ scpi  <- function(data,
                   w.constr     = NULL,
                   V            = "separate",
                   V.mat        = NULL,
-                  solver       = "CLARABEL",
+                  solver       = NULL,
                   P            = NULL,
                   u.missp      = TRUE,
                   u.sigma      = "HC1",
@@ -327,7 +338,16 @@ scpi  <- function(data,
                   e.bounds     = NULL,
                   force.joint.PI.optim = FALSE,
                   save.data    = NULL,
-                  verbose      = TRUE) {
+                  verbose      = TRUE,
+                  joint.legacy = FALSE) {
+  if (!is.logical(joint.legacy) || length(joint.legacy) != 1 || is.na(joint.legacy)) {
+    stop("joint.legacy must be TRUE or FALSE.")
+  }
+  for (a in list(u.alpha, e.alpha)) {
+    if (!is.numeric(a) || length(a) != 1 || !is.finite(a) || a <= 0 || a >= 1) {
+      stop("u.alpha and e.alpha must lie strictly between zero and one.")
+    }
+  }
 
 
   data.is.scest <- inherits(data, "scest")
@@ -362,7 +382,7 @@ scpi  <- function(data,
     }
   }
   if (data.is.scest) {
-    if (!is.null(w.constr) || !identical(V, "separate") || !is.null(V.mat) || !identical(solver, "CLARABEL")) {
+    if (!is.null(w.constr) || !identical(V, "separate") || !is.null(V.mat) || !is.null(solver)) {
       warning("When data is a class 'scest' object, w.constr, V, V.mat, and solver are ignored because point estimates are reused.",
               immediate. = TRUE, call. = FALSE)
     }
@@ -443,7 +463,7 @@ scpi  <- function(data,
       Prows <- T1
       Pcols <- J + KM
     } else if (class.type == "scpi_data_multi") {
-      Prows <- T1.tot
+      Prows <- nrow(sc.pred$data$P)
       Pcols <- Jtot + KMI
     }
 
@@ -455,6 +475,7 @@ scpi  <- function(data,
       stop(paste("The matrix P currently has", ncol(P), "columns when instead", Pcols, "were expected
                  (i.e. the size of the donor pool plus the number of covariates used in adjustment in the outcome equation)!"))
     }
+    dimnames(P) <- dimnames(sc.pred$data$P)
   }
 
   if (sc.effect == "time") {
@@ -499,7 +520,7 @@ scpi  <- function(data,
     }
   }
 
-  if (sims < 10) {
+  if (!is.numeric(sims) || length(sims) != 1 || !is.finite(sims) || sims < 10 || sims != floor(sims)) {
     stop("The number of simulations needs to be larger or equal than 10!")
   }
 
@@ -518,6 +539,17 @@ scpi  <- function(data,
       stop(paste("e.bounds should be a matrix with ", length(Y.post.fit),
                  " rows (i.e. the number of post-intervention periods)."))
     }
+  }
+
+  for (bounds in list(w.bounds, e.bounds)) {
+    if (is.null(bounds)) next
+    for (k in 1:2) {
+      side <- bounds[, k]
+      if (!all(is.na(side)) && !(is.numeric(side) && all(is.finite(side)))) {
+        stop("Each supplied bound column must be entirely missing or entirely finite.")
+      }
+    }
+    if (any(bounds[, 1] > bounds[, 2], na.rm = TRUE)) stop("Lower bounds cannot exceed upper bounds.")
   }
 
   # Check rho
@@ -774,8 +806,11 @@ scpi  <- function(data,
   e.des.0.na <- XX[, -1, drop = FALSE]
 
   # Proceed cleaning missing data in the post-treatment period
-  rowKeep <- Matrix::rowSums(is.na(P)) == 0
-  P.na <- P[rowKeep, , drop = FALSE]
+  # Keep the original dates. A zero objective is only a placeholder for a
+  # missing prediction, excluded from all reported bounds and extrema below.
+  prediction.ok <- Matrix::rowSums(!is.finite(P)) == 0
+  P.na <- P
+  if (any(!prediction.ok)) P.na[!prediction.ok, ] <- 0
 
   #############################################################################
   ########################################################################
@@ -871,13 +906,13 @@ scpi  <- function(data,
 
       vsigg <- insampleUncertaintyGetDiag(Z.na, V.na, P.na, beta, Sigma.root, J, KM, I,
                                           w.constr.inf[[1]], Q.star, Q2.star, lb, TT, sims, cores, verbose,
-                                          w.lb.est, w.ub.est, sc.effect)
+                                          w.lb.est, w.ub.est, sc.effect, joint.legacy)
     } else {
       vsigg <- insampleUncertaintyGet(Z.na, V.na, P.na, beta, Sigma.root, J, KMI, I,
                                       w.constr.inf[[1]], Q.star, Q2.star, lb, TT, sims, cores, verbose,
                                       w.lb.est, w.ub.est)
     }
-    vsig <- vsigg[rowSums(is.na(vsigg)) < ncol(vsigg), , drop=FALSE] # remove simulations were SOCP was not solved at any horizon
+    vsig <- if (joint.legacy) vsigg[rowSums(is.na(vsigg)) < ncol(vsigg), , drop = FALSE] else vsigg
   }
 
   if (w.lb.est == TRUE) {
@@ -902,7 +937,7 @@ scpi  <- function(data,
   }
 
   if (w.lb.est == FALSE && w.ub.est == FALSE) {
-    vsig <- matrix(0, nrow = sims, ncol = 2 * T1.tot)
+    vsig <- NULL
   }
 
   failed.sims <- rbind(fail.lb, fail.ub)
@@ -918,14 +953,10 @@ scpi  <- function(data,
   }
 
   ## Adjust for missing values
-  P.nomiss <- Matrix::rowSums(is.na(P)) == 0   # rows of P with no missing values
-  Wlb <- matrix(NA, nrow = nrow(P), ncol = 1)
-  Wub <- matrix(NA, nrow = nrow(P), ncol = 1)
-  rownames(Wlb) <- rownames(P)
-  rownames(Wub) <- rownames(P)
-
-  Wlb[P.nomiss, ] <- w.lb
-  Wub[P.nomiss, ] <- w.ub
+  Wlb <- matrix(w.lb, ncol = 1, dimnames = list(rownames(P), NULL))
+  Wub <- matrix(w.ub, ncol = 1, dimnames = list(rownames(P), NULL))
+  Wlb[!prediction.ok, ] <- Wub[!prediction.ok, ] <- NA_real_
+  failed.sims[, !prediction.ok] <- NA_real_
 
   ## PIs for w
   sc.l.0 <- Y.post.fit + Wlb        # Left bound
@@ -1011,8 +1042,8 @@ scpi  <- function(data,
   e0.rnames <- rownames(e.des.0.na)
 
   for (i in seq_len(I)) {
+    e.des.1.list[[i]] <- detectConstant(e.des.1.list[[i]], scale.x, e.des.0.na.list[[i]])
     e.des.0.na.list[[i]] <- detectConstant(e.des.0.na.list[[i]])
-    e.des.1.list[[i]] <- detectConstant(e.des.1.list[[i]], scale.x)
     aux <- avoidCollin(e.des.0.na.list[[i]], e.des.1.list[[i]], scale.x)
     e.des.0.na.list[[i]] <- aux$mat.0
     e.des.1.list[[i]] <- aux$mat.1
@@ -1031,22 +1062,34 @@ scpi  <- function(data,
   rownames(e.des.0.na) <- e0.rnames
   rownames(e.des.1) <- e1.rnames
 
-  joint.e.lb <- joint.e.ub <- joint.e.1 <- NULL
+  eligible <- prediction.ok
+  if (e.lb.est || e.ub.est) {
+    design.ok <- rowSums(!is.finite(e.des.1)) == 0
+    if (sc.effect == "time") design.ok <- apply(matrix(design.ok, ncol = I), 1, all)
+    eligible <- eligible & design.ok
+  }
+  if (!all(eligible)) {
+    warning("Missing predictors prevent full intervals for ", sum(!eligible),
+            " predictions. Joint bands cover only estimable predictions.", call. = FALSE)
+    e.des.1[!is.finite(e.des.1)] <- 0
+  }
+  joint.e.lb <- joint.e.ub <- joint.e.1 <- joint.e.2 <- NULL
 
   if (e.method == "gaussian" || e.method == "all") {
     pi.e   <- scpi.out(res = e.res.na, x = e.des.0.na, eval = e.des.1,
                        e.method = "gaussian", alpha = e.alpha / 2,
-                       e.lb.est = e.lb.est, e.ub.est =  e.lb.est,
+                       e.lb.est = e.lb.est, e.ub.est =  e.ub.est,
                        effect = sc.pred$data$specs$effect, out.feat = out.feat)
 
     e.lb.gau <- pi.e$lb
     e.ub.gau <- pi.e$ub
     e.mean <- pi.e$e.1
     e.var <- pi.e$e.2
-    if (e.lb.est == TRUE && e.ub.est == TRUE) {
+    if (e.lb.est || e.ub.est) {
       joint.e.lb <- e.lb.gau
       joint.e.ub <- e.ub.gau
       joint.e.1 <- e.mean
+      joint.e.2 <- e.var
     }
 
     # Overwrite with user's input
@@ -1062,7 +1105,7 @@ scpi  <- function(data,
 
     pi.e   <- scpi.out(res = e.res.na, x = e.des.0.na, eval = e.des.1,
                        e.method = "ls", alpha = e.alpha / 2,
-                       e.lb.est = e.lb.est, e.ub.est =  e.lb.est,
+                       e.lb.est = e.lb.est, e.ub.est =  e.ub.est,
                        effect = sc.pred$data$specs$effect, out.feat = out.feat)
 
     e.lb.ls <- pi.e$lb
@@ -1111,26 +1154,13 @@ scpi  <- function(data,
   ## Simultaneous Prediction Intervals (for each unit)
   #############################################################################
   #############################################################################
-  if (sc.effect == "unit-time") { # joint within unit
-    joint.bounds <- simultaneousPredGet(vsig, T1, nrow(P.na), I, u.alpha, e.alpha,
-                                        e.res.na, e.des.0.na, e.des.1, w.lb.est, w.ub.est,
-                                        w.bounds, w.constr.inf[[1]]["name"],
-                                        sc.pred$data$specs$effect, out.feat,
-                                        joint.e.lb, joint.e.ub, joint.e.1)
-
-  } else if (sc.effect == "unit") { # joint across units
-    joint.bounds <- simultaneousPredGet(vsig, nrow(P.na), nrow(P.na), I = 1, u.alpha, e.alpha,
-                                        e.res.na, e.des.0.na, e.des.1, w.lb.est, w.ub.est, w.bounds,
-                                        w.constr.inf[[1]]["name"], sc.pred$data$specs$effect, out.feat,
-                                        joint.e.lb, joint.e.ub, joint.e.1)
-
-  } else if (sc.effect == "time") { # joint within aggregate unit
-    joint.bounds <- simultaneousPredGet(vsig, min(unlist(T1)), nrow(P.na), 1, u.alpha, e.alpha,
-                                        e.res.na, e.des.0.na, e.des.1, w.lb.est, w.ub.est,
-                                        w.bounds, w.constr.inf[[1]]["name"],
-                                        sc.pred$data$specs$effect, out.feat,
-                                        joint.e.lb, joint.e.ub, joint.e.1)
-  }
+  # Unit-time predictions form one family per unit. Other effects form a single family.
+  sizes <- if (sc.effect == "unit-time") T1 else nrow(P.na)
+  joint.bounds <- simultaneousPredGet(vsig, sizes, nrow(P.na), length(sizes), u.alpha, e.alpha,
+                                      e.res.na, e.des.0.na, e.des.1, w.lb.est, w.ub.est,
+                                      w.bounds, w.constr.inf[[1]]["name"], sc.effect, out.feat,
+                                      joint.e.lb, joint.e.ub, joint.e.1, joint.e.2,
+                                      e.bounds, joint.legacy, eligible)
 
   ML <- joint.bounds$ML
   MU <- joint.bounds$MU
@@ -1187,6 +1217,17 @@ scpi  <- function(data,
     CI.3 <- NULL
   }
 
+  if (!all(eligible)) {
+    for (key in c("subgaussian", "ls", "qreg")) {
+      if (length(bounds[[key]])) bounds[[key]][!eligible, ] <- NA_real_
+    }
+    if (!is.null(CI.1)) CI.1[!eligible, ] <- NA_real_
+    if (!is.null(CI.2)) CI.2[!eligible, ] <- NA_real_
+    if (!is.null(CI.3)) CI.3[!eligible, ] <- NA_real_
+    if (length(e.mean) == length(eligible)) e.mean[!eligible] <- NA_real_
+    if (length(e.var) == length(eligible)) e.var[!eligible] <- NA_real_
+  }
+
   u.user <- is.null(u.design) == FALSE # True if user provided the design matrix for in-sample inference
   e.user <- is.null(e.design) == FALSE # True if user provided the design matrix for out-of-sample inference
 
@@ -1220,7 +1261,9 @@ scpi  <- function(data,
                             u.alpha         = u.alpha,
                             e.alpha         = e.alpha,
                             sims            = sims,
-                            failed.sims     = failed.sims)
+                            failed.sims     = failed.sims,
+                            joint.failed.sims = joint.bounds$failed,
+                            joint.legacy    = joint.legacy)
 
 
   result <- list(data               = sc.pred$data,

@@ -30,9 +30,9 @@ If set to 'series' (default), the actual and synthetic time series are reported.
 
 \item{joint}{a logical specifying whether simultaneous prediction intervals should be included in the plot(s). It requires \code{e.out = TRUE}.}
 
-\item{col.treated}{a string specifying the color for the treated unit series. Find the full list at \url{http://sape.inf.usi.ch/quick-reference/ggplot2/colour}.}
+\item{col.treated}{a string specifying the color for the treated unit series. Find the full list at \url{https://sape.inf.usi.ch/quick-reference/ggplot2/colour}.}
 
-\item{col.synth}{a string specifying the color for the synthetic unit series. Find the full list at \url{http://sape.inf.usi.ch/quick-reference/ggplot2/colour}.}
+\item{col.synth}{a string specifying the color for the synthetic unit series. Find the full list at \url{https://sape.inf.usi.ch/quick-reference/ggplot2/colour}.}
 
 \item{scales}{should axes scales be fixed ("fixed", the default), free ("free"), or free in one dimension ("free_x", "free_y")?}
 

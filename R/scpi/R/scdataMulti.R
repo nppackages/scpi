@@ -682,7 +682,7 @@ scdataMulti <- function(df,
   B.stacked <- do.call(Matrix::bdiag, B.blocks)
   C.stacked <- do.call(Matrix::bdiag, C.blocks)
   if (effect == "time") {
-    P.stacked <- Reduce(function(x, y) merge(x, y, by = "aux_id", all = TRUE), P.blocks)
+    P.stacked <- Reduce(function(x, y) merge(x, y, by = "aux_id", all = FALSE), P.blocks)
   } else {
     P.stacked <- do.call(Matrix::bdiag, P.blocks)
   }
@@ -731,7 +731,6 @@ scdataMulti <- function(df,
 
   if (effect == "time") {
     P.stacked <- P.stacked / length(treated.units)
-    P.stacked <- na.omit(P.stacked)
   }
 
   specs <- list(J = J.list,

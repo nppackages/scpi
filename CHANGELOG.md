@@ -4,29 +4,30 @@ This file tracks notable changes made during the 2026 modernization and
 refactoring effort for the `scpi` packages in R, Python, and Stata. Earlier
 package history predates this changelog.
 
-## Unreleased
+## 4.1.0 - 2026-12-29
 
-### R
+- Corrected simultaneous intervals and single-unit plots, incorporating
+  the issues identified by @tomo3141592653 in [PR #11](https://github.com/nppackages/scpi/pull/11).
+  Take extrema within simulations and use the group maximum standard
+  deviation in the Gaussian radius from Section 4.4 of the software article.
+  The 4.0 joint-band calculation remains available for replication.
+- Exclude incomplete draws from joint extrema separately by group and side.
+  Propagate failed contributions to averages and report losses.
+- Preserve dates with missing donor predictors or required lags. Mark affected
+  intervals missing and restrict simultaneous coverage to estimable dates.
+- Apply supplied in-sample and out-of-sample bounds by side to both
+  pointwise and simultaneous intervals in R and Python.
+- Respect explicit point solvers, donor lower bounds and fixed ridge radii.
+  Reject nonconvex norm equalities. Keep ECOS for inference.
+- In Python and Stata, correct joint donor indexing, use the same draws
+  across worker counts and replace Dask with a local worker pool. Warn
+  and retry failed default point estimates with Clarabel when available.
+- Retry nonconverged quantile regressions in Python and Stata with SciPy's
+  HiGHS solver and a warning. Stop overriding global warnings and pandas settings.
+- Correct Python lagged and polynomial designs, location-scale upper bounds
+  and treatment-effect plots for multiple treated units.
 
-- `scplot` centers the simultaneous prediction interval at the synthetic control.
-  It was added to the in-sample interval, which counted the in-sample
-  uncertainty twice.
-
-### Python
-
-- Simultaneous prediction intervals (`bounds['joint']`) take the minimum and
-  maximum over periods within each simulation, as in R. They were taken over
-  simulations within each period, so the intervals widened with `sims`.
-- `scplot` centers the simultaneous prediction interval at the synthetic
-  control, as described for R.
-
-### Stata
-
-- `scplot` centers the simultaneous prediction interval at the synthetic
-  control, as described for R. The intervals themselves come from the Python
-  package and change with it.
-
-## 4.0.1 - In Progress
+## 4.0.1 - 2026-06-10
 
 ### R
 

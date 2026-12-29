@@ -1,6 +1,6 @@
 Package: scpi
 Title: Synthetic Control Methods
-Version: 4.0.1
+Version: 4.1.0
 Authors@R: 
   c(person(given = c("Matias", "D."),
            family = "Cattaneo",

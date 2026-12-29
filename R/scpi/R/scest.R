@@ -37,9 +37,10 @@
 #' @param V.mat A conformable weighting matrix \eqn{\mathbf{V}} to be used in the minimization of the sum of squared residuals
 #' \deqn{(\mathbf{A}-\mathbf{B}\mathbf{w}-\mathbf{C}\mathbf{r})'\mathbf{V}(\mathbf{A}-\mathbf{B}\mathbf{w}-\mathbf{C}\mathbf{r}).}
 #' See the \strong{Details} section for more information on how to prepare this matrix.
-#' @param solver a string containing the name of the solver used by \code{CVXR} when computing the weights. You can check which solvers are available
-#' on your machine by running \code{CVXR::installed_solvers()}. More information on what different solvers do can be found
-#' at the following link https://cvxr.rbind.io/cvxr_examples/cvxr_using-other-solvers/. "CLARABEL" is the default in all cases.
+#' @param solver optional \code{CVXR} solver for weight estimation. With \code{NULL} the default
+#' is OSQP for named lasso fits and CLARABEL otherwise. Run \code{CVXR::installed_solvers()}
+#' for available solvers. Unconstrained least squares uses a direct fit when possible.
+#' This option does not change the ECOS solver used for simulations.
 #' @param plot a logical specifying whether \code{\link{scplot}} should be called and a plot saved in the current working
 #' directory. For more options see \code{\link{scplot}}.
 #' @param plot.name a string containing the name of the plot (the format is by default .png). For more options see \code{\link{scplot}}.
@@ -101,7 +102,7 @@
 #' Second, \code{Q} specifies the value of the constraint on the norm of the weights.
 #' Third, \code{lb} sets the lower bound of each component of the vector of weights.
 #' Fourth, \code{dir} sets the direction of the constraint on the norm in case \code{p = "L1"}
-#' or \code{p = "L2"}. If \code{dir = "=="}, then
+#' or \code{p = "L2"}. Equality requires \code{p = "L1"} and \code{lb = 0}. If \code{dir = "=="}, then
 #' \deqn{||\mathbf{w}||_p = Q,\:\:\: w_j \geq lb,\:\: j =1,\ldots,J}
 #' If instead \code{dir = "<="}, then
 #' \deqn{||\mathbf{w}||_p \leq Q,\:\:\: w_j \geq lb,\:\: j =1,\ldots,J}
@@ -132,7 +133,7 @@
 #'
 #' \item{If \code{name == "L1-L2"}, then
 #' \deqn{||\mathbf{w}||_1 = 1,\:\:\: ||\mathbf{w}||_2 \leq Q, \:\:\: w_j \geq 0,\:\: j =1,\ldots,J.}
-#' where \eqn{Q} is a tuning parameter computed as in the "ridge" case.}
+#' where \eqn{Q} is computed as in the "ridge" case or supplied as \code{Q2}.}
 #' }}
 #'
 #' \item{\strong{Weighting Matrix.}
@@ -184,7 +185,7 @@ scest <- function(data,
                   w.constr  = NULL,
                   V         = "separate",
                   V.mat     = NULL,
-                  solver    = "CLARABEL",
+                  solver    = NULL,
                   plot      = FALSE,
                   plot.name = NULL,
                   plot.path = NULL,
@@ -211,6 +212,11 @@ scest <- function(data,
     }
   }
 
+  if (is.null(solver)) {
+    solver <- if (identical(w.constr[["name"]], "lasso")) "OSQP" else "CLARABEL"
+  } else {
+    solver <- toupper(solver)
+  }
   if (!(solver %in% CVXR::installed_solvers())) {
     stop(paste0("The specified solver - ", solver," - is not available on your machine! Run
                 CVXR::installed_solvers() to see the list of available options on your machine."))
@@ -285,7 +291,6 @@ scest <- function(data,
   # Estimate SC
   if (class.type == 'scpi_data') { # single treated unit
     w.constr <- w.constr.OBJ(w.constr, A, Z, V, J, KM, M)
-    if (w.constr[["name"]] == "lasso") solver <- "OSQP"
     b <- b.est(A = A, Z = Z, J = J, KM = KM, w.constr = w.constr, V = V, CVXR.solver = solver)
 
   } else if (class.type == 'scpi_data_multi') { # multiple treated units
@@ -313,7 +318,6 @@ scest <- function(data,
       V.i <- V.list[[i]]
 
       w.constr.list[[data$specs$treated.units[i]]] <- w.constr.OBJ(w.constr, A.i, Z.i, V.i, J[[i]], KM[[i]], M[[i]])
-      if (w.constr.list[[i]]["name"] == "lasso") solver <- "OSQP"
 
       if (V.type == "separate") {
         res <- b.est(A = A.i, Z = Z.i, J = J[[i]], KM = KM[[i]], w.constr = w.constr.list[[i]], V = V.i, CVXR.solver = solver)
@@ -323,7 +327,6 @@ scest <- function(data,
     }
 
     if (V.type != "separate") {
-      if (w.constr.list[[i]]["name"] == "lasso") solver <- "OSQP"
       b <- b.est.multi(A = A, Z = Z, J = J, KMI = KMI, I = I, 
                        w.constr = w.constr.list, V = V, CVXR.solver = solver)
       b <- b[,1,drop=TRUE]

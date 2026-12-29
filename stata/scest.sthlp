@@ -1,5 +1,5 @@
 {smcl}
-{* *!version 4.0.0 2026-06-01}{...}
+{* *!version 4.1.0 2026-12-29}{...}
 {viewerjumpto "Syntax" "scest##syntax"}{...}
 {viewerjumpto "Description" "scest##description"}{...}
 {viewerjumpto "Options" "scest##options"}{...}
@@ -24,7 +24,7 @@
 {cmd:lb(}{it:#}{cmd:)}
 {cmd:name(}{it:string}{cmd:)}
 {cmd:V(}{it:string}{cmd:)}
-{cmd:opt(}{it:string}{cmd:)}
+{cmd:solver(}{it:string}{cmd:)}
 {cmd:pypinocheck}]{p_end}
 
 {p_end}
@@ -60,12 +60,12 @@ references therein.{p_end}
 {dlgtab:Loss Function and Constraints}
 
 {p 2 4} These options let the user specify the type of constraint to be imposed to estimate the SC weights and the loss function. The user controls the lower bound on the weights (option {opt lb}),
-the norm of the weights to be constrained (option {opt p}), the direction of the constraint on the norm (option {opt dir}), the size of the constraint on the norm (option {opt q}), and
+the norm of the weights to be constrained (option {opt p}), the direction of the constraint on the norm (option {opt direc}), the size of the constraint on the norm (option {opt q}), and
 the shape of the wieghting matrix in the loss function (option {opt V}). Alternatively,
 some popular constraints can be selected through the option {opt name}. A detailed description of the popular constraints implemented can be found in
 {browse "https://nppackages.github.io/references/Cattaneo-Feng-Palomba-Titiunik_2025_JSS.pdf":Cattaneo, Feng, Palomba and Titiunik (2025)}. {p_end}
 
-{p 4 8}{cmd:lb(}{it:#}{cmd:)} specifies the lower bound on the weights. The default is {cmd:lb(0)}. {p_end}
+{p 4 8}{cmd:lb(}{it:#}{cmd:)} specifies the lower bound on the weights. Allowed values are {cmd:lb(0)} (default) and {cmd:lb(-inf)}. {p_end}
 
 {p 4 8}{cmd:p(}{it:#}{cmd:)} sets the type of norm to be constrained. Options are:{p_end}
 {p 8 12} {opt 0} no constraint on the norm of the weights is imposed. {p_end}
@@ -74,9 +74,9 @@ some popular constraints can be selected through the option {opt name}. A detail
 
 {p 4 8}{cmd:direc(}{it:string}{cmd:)} specifies the direction of the constraint on the norm of the weights. Options are:{p_end}
 {p 8 12} {opt "<="} the constraint on the norm of the weights is an inequality constraint. {p_end}
-{p 8 12} {opt "=="} the constraint on the norm of the weights is an equality constraint (the default). {p_end}
+{p 8 12} {opt "=="} equality requires {cmd:p(1)} and {cmd:lb(0)}. It is the default for {cmd:p(1)}. The default for {cmd:p(2)} is {cmd:direc("<=")}. {p_end}
 
-{p 4 8}{cmd:Q(}{it:#}{cmd:)} specifies the size of the constraint on the norm of the weights. {p_end}
+{p 4 8}{cmd:Q(}{it:#}{cmd:)} sets the norm bound. With {cmd:name(L1-L2)} it sets the L2 radius. {p_end}
 
 {p 4 8}{cmd:name(}{it:string}{cmd:)} specifies the name of the constraint to be used. Options are:{p_end}
 {p 8 12}{opt simplex} classic synthetic control estimator where the weights are constrained to be non-negative and their L1 norm must be equal to 1.{p_end}
@@ -90,12 +90,11 @@ some popular constraints can be selected through the option {opt name}. A detail
 
 {dlgtab:Others}
 
-{p 4 8}{cmd:opt(}{it:string}{cmd:)} a string specifying the stopping criteria used by the underling optimizer ({browse "https://nlopt.readthedocs.io/en/latest/NLopt_Python_Reference/":nlopt})
-    for point estimation. The default is a sequential quadratic programming (SQP) algorithm for nonlinearly constrained gradient-based optimization ('SLSQP').
-    The default value is {cmd:opt("'maxeval' = 5000, 'xtol_rel' = 1e-8, 'xtol_abs' = 1e-8, 'ftol_rel' = 1e-12, 'ftol_abs' = 1e-12, 'tol_eq' = 1e-8, 'tol_ineq' = 1e-8")}.
-    In case a lasso-type constraint is implemented, a different optimizer ({browse "https://www.cvxpy.org/":cvxpy}) is used and stopping criteria cannot be changed. {p_end}
+{p 4 8}{cmd:solver(}{it:string}{cmd:)} chooses an installed CVXPY solver for point estimation, for example {cmd:solver(clarabel)}.
+    The defaults are OSQP for lasso and ECOS otherwise. If a default fit fails, the program warns and retries with Clarabel when available.
+    An explicit choice is never replaced. Simulations use ECOS.{p_end}
 
-{p 4 8}{cmd:pypinocheck)} if specified avoids to check that the version of scpi_pkg in Python is the one required by {cmd:scest} in Stata. When not specified performs the check and stores a macro called to avoid checking it multiple times.{p_end}
+{p 4 8}{cmd:pypinocheck} if specified avoids to check that the version of scpi_pkg in Python is the one required by {cmd:scest} in Stata. When not specified performs the check and stores a macro called to avoid checking it multiple times.{p_end}
 
     {hline}
 

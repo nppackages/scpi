@@ -1,30 +1,29 @@
 ## Release summary
 
-This is a patch release updating the package to version 4.0.1.
+This update to scpi 4.1.0 corrects simultaneous prediction intervals and
+their display. Users can select the previous joint interval calculation
+with `joint.legacy = TRUE` for replication.
 
-This release:
-
-* updates the CVXR namespace import exclusions for CVXR 1.9.1 compatibility;
-* raises the CVXR dependency requirement to `CVXR > 1.9`.
+* Compute joint bounds using complete simulations for each group and side.
+  Report losses and mark unavailable bounds as missing.
+* Preserve dates with missing predictors and honor user-supplied bounds.
+* Support explicit point-estimation solvers and enforce custom weight
+  constraints. Retain ECOS for inference.
+* Correct the bibliography filename for case-sensitive installations.
 
 ## R CMD check results
 
-Checked locally on Windows 11 x64 using R version 4.6.0 (2026-04-24 ucrt)
-with `R CMD check --no-manual`.
+I checked the source archive with `R CMD check --as-cran` on Ubuntu
+26.04.1 LTS, x86_64, on 29 December 2026.
 
-0 errors | 0 warnings | 0 notes
+| R version | Errors | Warnings | Notes |
+| --- | ---: | ---: | ---: |
+| R 4.6.2 | 0 | 0 | 0 |
+| R-devel (2026-12-28 r91183) | 0 | 0 | 0 |
 
-Also checked locally with `R CMD check --as-cran` after disabling the CRAN
-incoming check because the local R process could not reach the CRAN and
-Bioconductor package indexes.
-
-0 errors | 0 warnings | 2 notes
-
-The NOTEs are local-environment artifacts:
-
-* unable to verify the current time remotely;
-* a temporary MiKTeX file named `lastMiKTeXException`.
+The full test suite also passed on R 4.6.2 with the parallel test enabled
+(149 expectations, no failures, warnings or skips).
 
 ## Reverse dependencies
 
-There are currently no downstream dependencies for this package.
+The CRAN package index listed no reverse dependencies on 29 December 2026.

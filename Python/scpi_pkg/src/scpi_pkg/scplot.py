@@ -1,12 +1,6 @@
 # -*- coding: utf-8 -*-
 
-# Temporary code to suppress pandas FutureWarning
-
-import warnings
-warnings.simplefilter(action='ignore', category=FutureWarning)
-
 import pandas
-pandas.options.mode.chained_assignment = None
 import numpy
 from plotnine import ggplot, aes, geom_point, geom_errorbar, geom_vline, geom_line, theme, theme_bw
 from plotnine import element_blank, labs, guide_legend, scale_color_manual, ggtitle, geom_ribbon
@@ -211,8 +205,10 @@ def scplot(result,
         sc_r_0_na.loc[not_miss_ci, ] = sc_r_0
         sc_l_1_na.loc[not_miss_ci, ] = sc_l_1
         sc_r_1_na.loc[not_miss_ci, ] = sc_r_1
-        sc_l_j_na.loc[not_miss_ci, ] = y_sc_na.loc[not_miss_ci, ].to_numpy() + result.bounds['joint'].iloc[:, [0]].to_numpy()
-        sc_r_j_na.loc[not_miss_ci, ] = y_sc_na.loc[not_miss_ci, ].to_numpy() + result.bounds['joint'].iloc[:, [1]].to_numpy()
+        center = y_sc_na.loc[not_miss_ci, ].to_numpy()
+        legacy = getattr(result, "joint_legacy", False)
+        sc_l_j_na.loc[not_miss_ci, ] = (sc_l_0 if legacy else center) + result.bounds['joint'].iloc[:, [0]].to_numpy()
+        sc_r_j_na.loc[not_miss_ci, ] = (sc_r_0 if legacy else center) + result.bounds['joint'].iloc[:, [1]].to_numpy()
 
         data_points_act = pandas.DataFrame({'time': time,
                                             'y_act': y_act

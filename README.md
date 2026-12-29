@@ -11,6 +11,22 @@ multiple treated units and staggered treatment adoption.
 - `scplot`: plots for single-treated-unit synthetic control results.
 - `scplotMulti`: plots for multiple-treated-unit and staggered-adoption results.
 
+## Point solvers and simultaneous intervals
+
+In version 4.1.0, `scest` and `scpi` accept a point solver such
+as `solver = "CLARABEL"` in R, `solver="CLARABEL"` in Python or
+`solver(clarabel)` in Stata. Use `CVXR::installed_solvers()` or
+`cvxpy.installed_solvers()` to check availability. Simulation uses ECOS.
+Python and Stata retry nonconverged quantile fits with SciPy's HiGHS
+solver and issue a warning. R uses Qtools.
+
+Joint intervals use complete simulations by group and side and a common
+Gaussian radius around each conditional mean. For the 4.0 joint-band
+calculation use `joint.legacy = TRUE` in R, `joint_legacy=True` in Python
+or `jointlegacy` in Stata. This option leaves other fixes in place.
+For exact replication, retain the original package and solver versions,
+data, options and seed.
+
 ## Python Implementation
 
 To install/update in Python type:

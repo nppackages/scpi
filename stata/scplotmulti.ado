@@ -1,5 +1,5 @@
-*! Date        : 1 Jun 2026
-*! Version     : 4.0.0
+*! Date        : 29 Dec 2026
+*! Version     : 4.1.0
 *! Authors     : Matias D. Cattaneo, Yingjie Feng, Filippo Palomba, Rocio Titiunik
 *! Email       : matias.d.cattaneo@gmail.com
 *! Description : Plot Synthetic Control
@@ -435,7 +435,9 @@ def scplot_loader(last_object, ptype, joint, e_out, e_method):
 	else:
 		joint_bool = True
 	
-	p, df = scplotMulti(result=result, ptype=ptype, e_out=e_out_bool, joint=joint_bool, verbose=False, _return_data=True)
+	method = e_method if e_out_bool and getattr(result, "e_method", None) == "all" else None
+	p, df = scplotMulti(result=result, ptype=ptype, e_out=e_out_bool, joint=joint_bool,
+						e_method_input=method, verbose=False, _return_data=True)
 	df.to_stata("__scpi__stata_plot.dta", write_index = False)
 	
 	Macro.setLocal("effect", result.effect)
@@ -443,7 +445,7 @@ def scplot_loader(last_object, ptype, joint, e_out, e_method):
 
 def version_checker():
 	local_version = str(lver.__version__)
-	required_version = "4.0.0"
+	required_version = "4.1.0"
 	if local_version == required_version:
 		alert_version = "n"
 	else:

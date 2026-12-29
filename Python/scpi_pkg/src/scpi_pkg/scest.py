@@ -1,11 +1,6 @@
 # -*- coding: utf-8 -*-
 
-# Temporary code to suppress pandas FutureWarning
-import warnings
-warnings.simplefilter(action='ignore', category=FutureWarning)
-
 import pandas
-pandas.options.mode.chained_assignment = None
 import numpy
 from copy import deepcopy
 from .funs import w_constr_prep, b_est, b_est_multi, V_prep, mat2dict, ix2rn
@@ -13,7 +8,7 @@ from .scplot import scplot
 from .scplotMulti import scplotMulti
 
 
-def scest(df, w_constr=None, V="separate", Vmat=None, plot=False):
+def scest(df, w_constr=None, V="separate", Vmat=None, plot=False, solver=None):
 
     """
 
@@ -24,7 +19,9 @@ def scest(df, w_constr=None, V="separate", Vmat=None, plot=False):
 
     w_constr : dictionary, default {"name": "simplex"}
         a dictionary specifying the constraint set the estimated weights of the donors must belong to.
-        w_constr can contain up to four objects:
+        For custom norm constraints, equality requires p="L1" and lb=0.
+        Use Q2 to set the L2 radius for the named L1-L2 constraint.
+        Supported entries include
         - p, a string indicating the norm to be used (p should be one of "no norm", "L1", and "L2")
         - dir, a string indicating whether the constraint on the norm is an equality ("==") or inequality ("<=")
         - Q, a scalar defining the value of the constraint on the norm
@@ -36,7 +33,11 @@ def scest(df, w_constr=None, V="separate", Vmat=None, plot=False):
         The default is the identity matrix ("separate"), so equal weight is given to all observations.
         The other possibility is to specify V = "pooled" for the pooled fit.
 
-    Vmat : numpy.array, defaul None
+    solver : str, default None
+        CVXPY point solver. The defaults are OSQP for lasso and ECOS otherwise.
+        Failed default fits retry with Clarabel when available. Explicit choices never retry.
+
+    Vmat : numpy.array, default None
         a conformable weighting matrix to be used in the minimization of the sum of squared residuals. To check the proper
         dimensions, we suggest to check the output of scdata or scdataMulti and inspect the dimensions of B and C.
 
@@ -173,6 +174,7 @@ def scest(df, w_constr=None, V="separate", Vmat=None, plot=False):
     if df.__class__.__name__ not in ['scdata_output', 'scdata_multi_output']:
         raise Exception("df should be the object returned by running scdata or scdataMulti!")
 
+    w_constr = deepcopy(w_constr)
     w_names = []
     w_values = []
     if w_constr is not None:
@@ -242,7 +244,7 @@ def scest(df, w_constr=None, V="separate", Vmat=None, plot=False):
                 raise Exception("The object Vmat should be of shape (" + str(len(B)) +
                                 "," + str(len(B)) + ")!")
 
-            Vmat = pandas.DataFrame(Vmat, index=B.index,
+            Vmat = pandas.DataFrame(numpy.asarray(Vmat), index=B.index,
                                     columns=B.index.get_level_values('ID'))
     else:
         Vmat = V_prep(V_type, B, T0_features, iota)
@@ -252,7 +254,7 @@ def scest(df, w_constr=None, V="separate", Vmat=None, plot=False):
     # Estimate SC
     if class_type == "scpi_data":
         w_constr = w_constr_prep(w_constr, w_names, A, Z, V, J, KM)
-        result = b_est(A=A, Z=Z, J=J, KM=KM, w_constr=w_constr, V=V)
+        result = b_est(A=A, Z=Z, J=J, KM=KM, w_constr=w_constr, V=V, solver=solver)
         cnms = [c.split("_", 1)[1] for c in Z.columns.tolist()]
         idx = pandas.MultiIndex.from_product([df.treated_units, cnms], names=['ID', 'donor'])
         b = pandas.DataFrame(result, index=idx)
@@ -278,7 +280,7 @@ def scest(df, w_constr=None, V="separate", Vmat=None, plot=False):
 
             if V_type == "separate":
                 result = b_est(A=A_i, Z=Z_i, J=J[tr], KM=KM[tr], w_constr=w_constr_dict[tr],
-                               V=V_i)
+                               V=V_i, solver=solver)
                 idx = pandas.MultiIndex.from_product([[tr], df.donors_dict[tr]])
                 auxdf = pandas.DataFrame(result[0:J[tr]], index=idx)
                 w_store = pandas.concat([w_store, auxdf], axis=0)
@@ -292,11 +294,11 @@ def scest(df, w_constr=None, V="separate", Vmat=None, plot=False):
         if V_type != "separate":
             w_constr_list = [v for v in w_constr_dict.values()]
             b = b_est_multi(A=A, Z=Z, J=J, KM=KM, iota=iota, w_constr=w_constr_list,
-                            V=V)
+                            V=V, solver=solver)
 
             j_lb = 0
             for tr in df.treated_units:
-                j_ub = j_lb + J[df.treated_units[0]]
+                j_ub = j_lb + J[tr]
                 idx = pandas.MultiIndex.from_product([[tr], df.donors_dict[tr]])
                 auxdf = pandas.DataFrame(b[j_lb:j_ub], index=idx)
                 w_store = pandas.concat([w_store, auxdf], axis=0)
@@ -304,7 +306,7 @@ def scest(df, w_constr=None, V="separate", Vmat=None, plot=False):
 
             k_lb = Jtot
             for tr in df.treated_units:
-                k_ub = k_lb + KM[df.treated_units[0]]
+                k_ub = k_lb + KM[tr]
                 if KM[tr] > 0:
                     cnm = [c.split("_", 1)[1] for c in C_dict[tr].columns.tolist()]
                     idx = pandas.MultiIndex.from_product([[tr], cnm])
@@ -419,8 +421,8 @@ def scest(df, w_constr=None, V="separate", Vmat=None, plot=False):
 
         elif df.effect == "time":
             res_df = res_df.merge(treated_reception[['ID', 'Tdate']], on="ID")
-            Y_actual_pre = res_df[res_df['Time'] < res_df['Tdate']]
-            Y_actual_post = res_df[res_df['Time'] > res_df['Tdate']]
+            Y_actual_pre = res_df[res_df['Time'] < res_df['Tdate']].copy()
+            Y_actual_post = res_df[res_df['Time'] > res_df['Tdate']].copy()
             Y_actual_pre['Tdate'] = Y_actual_pre['Tdate'] + 1 / 2
             Y_actual_post['Tdate'] = Y_actual_post['Tdate'] + 1 / 2
             Y_actual_pre['tstd'] = Y_actual_pre['Time'] - Y_actual_pre['Tdate']
