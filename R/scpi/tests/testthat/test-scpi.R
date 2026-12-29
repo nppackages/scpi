@@ -234,3 +234,19 @@ test_that("unit-effect feature designs stay conformable", {
     expect_equal(nrow(res$inference.results$CI.in.sample), nrow(test_obj$P))
   }
 })
+
+test_that("scplot centers the simultaneous interval at the synthetic control", {
+  set.seed(8894)
+  res <- scpi(test.data(), sims = 20, cores = 1, e.method = "gaussian", verbose = FALSE)
+  path <- tempfile("scplot")
+  invisible(scplot(res, save.data = path))
+
+  saved <- new.env()
+  load(paste0(path, ".RData"), envir = saved)
+  post <- subset(saved$plotdf, t %in% res$data$specs$period.post)
+  joint <- res$inference.results$bounds$joint
+  fit <- c(res$est.results$Y.post.fit)
+
+  expect_equal(post$lbj, fit + unname(joint[, 1]))
+  expect_equal(post$ubj, fit + unname(joint[, 2]))
+})

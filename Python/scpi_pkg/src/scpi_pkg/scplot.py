@@ -211,8 +211,8 @@ def scplot(result,
         sc_r_0_na.loc[not_miss_ci, ] = sc_r_0
         sc_l_1_na.loc[not_miss_ci, ] = sc_l_1
         sc_r_1_na.loc[not_miss_ci, ] = sc_r_1
-        sc_l_j_na.loc[not_miss_ci, ] = sc_l_0 + result.bounds['joint'].iloc[:, [0]].to_numpy()
-        sc_r_j_na.loc[not_miss_ci, ] = sc_r_0 + result.bounds['joint'].iloc[:, [1]].to_numpy()
+        sc_l_j_na.loc[not_miss_ci, ] = y_sc_na.loc[not_miss_ci, ].to_numpy() + result.bounds['joint'].iloc[:, [0]].to_numpy()
+        sc_r_j_na.loc[not_miss_ci, ] = y_sc_na.loc[not_miss_ci, ].to_numpy() + result.bounds['joint'].iloc[:, [1]].to_numpy()
 
         data_points_act = pandas.DataFrame({'time': time,
                                             'y_act': y_act

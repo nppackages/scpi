@@ -4,6 +4,28 @@ This file tracks notable changes made during the 2026 modernization and
 refactoring effort for the `scpi` packages in R, Python, and Stata. Earlier
 package history predates this changelog.
 
+## Unreleased
+
+### R
+
+- `scplot` centers the simultaneous prediction interval at the synthetic control.
+  It was added to the in-sample interval, which counted the in-sample
+  uncertainty twice.
+
+### Python
+
+- Simultaneous prediction intervals (`bounds['joint']`) take the minimum and
+  maximum over periods within each simulation, as in R. They were taken over
+  simulations within each period, so the intervals widened with `sims`.
+- `scplot` centers the simultaneous prediction interval at the synthetic
+  control, as described for R.
+
+### Stata
+
+- `scplot` centers the simultaneous prediction interval at the synthetic
+  control, as described for R. The intervals themselves come from the Python
+  package and change with it.
+
 ## 4.0.1 - In Progress
 
 ### R

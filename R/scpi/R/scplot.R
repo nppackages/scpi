@@ -336,8 +336,8 @@ scplot  <- function(result, fig.path = NULL, fig.name = NULL, fig.format = "png"
     sc.r.2.na[not.missing.ci, 1]   <- sc.r.2
     sc.l.3.na[not.missing.ci, 1]   <- sc.l.3
     sc.r.3.na[not.missing.ci, 1]   <- sc.r.3
-    sc.l.j.na[not.missing.ci, 1]   <- sc.l.0 + result$inference.results$bounds$joint[, 1]
-    sc.r.j.na[not.missing.ci, 1]   <- sc.r.0 + result$inference.results$bounds$joint[, 2]
+    sc.l.j.na[not.missing.ci, 1]   <- Y.fit.na[not.missing.ci, 1] + result$inference.results$bounds$joint[, 1]
+    sc.r.j.na[not.missing.ci, 1]   <- Y.fit.na[not.missing.ci, 1] + result$inference.results$bounds$joint[, 2]
 
     # Synthetic unit data
     dat.sc <- data.frame(t        = c(period.pre, period.post),
