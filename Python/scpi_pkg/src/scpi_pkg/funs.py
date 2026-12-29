@@ -1324,11 +1324,11 @@ def simultaneousPredGet(vsig, T1, T1_tot, iota, u_alpha, e_alpha, e_res_na, e_de
         jmax = T1[i] + jmin
 
         if w_lb_est is True:
-            lb_joint = numpy.nanquantile(numpy.nanmin(vsigLB[:, jmin:jmax], axis=0), q=(u_alpha / 2), axis=0)
+            lb_joint = numpy.nanquantile(numpy.nanmin(vsigLB[:, jmin:jmax], axis=1), q=(u_alpha / 2), axis=0)
             w_lb_joint = w_lb_joint + [lb_joint] * T1[i]
 
         if w_ub_est is True:
-            ub_joint = numpy.nanquantile(numpy.nanmax(vsigUB[:, jmin:jmax], axis=0), q=(1 - u_alpha / 2), axis=0)
+            ub_joint = numpy.nanquantile(numpy.nanmax(vsigUB[:, jmin:jmax], axis=1), q=(1 - u_alpha / 2), axis=0)
             w_ub_joint = w_ub_joint + [ub_joint] * T1[i]
         jmin = jmax
 
